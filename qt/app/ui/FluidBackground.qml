@@ -32,15 +32,23 @@ Item {
         property color cB: fluid.colorB
         property color cC: fluid.colorC
         property color cD: fluid.colorD
-        property real time
+        property real time: 0
         property real aspect: width / Math.max(1, height)
 
-        NumberAnimation on time {
-            from: 0
-            to: 100
-            duration: 111111
+        // 连续单调累加 time，避免原先 NumberAnimation (0 -> 100, 111s)
+        // 循环结束瞬跳回 0 导致着色器内多频率 sin/cos 相位突变、画面一顿。
+        FrameAnimation {
             running: fluid.animationEnabled && fluid.visible
-            loops: Animation.Infinite
+            onTriggered: liquidField.time += Math.min(frameTime, 0.05) * 0.9
+        }
+
+        // 仅在全屏歌词隐藏期间且数值较大时安全回绕，避免可见期间出现任何跳变。
+        Connections {
+            target: fluid
+            function onVisibleChanged() {
+                if (!fluid.visible && liquidField.time > 36000)
+                    liquidField.time = 0
+            }
         }
 
         fragmentShader: Qt.resolvedUrl("FluidBackground.frag.qsb")
