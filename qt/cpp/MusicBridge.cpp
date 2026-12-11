@@ -464,12 +464,29 @@ QJsonObject MusicBridge::qqPlaylistFromJson(const QJsonObject &item)
         const QString candidate = item.value(QString::fromLatin1(key)).toVariant().toString().trimmed();
         if (!candidate.isEmpty()) { id = candidate; break; }
     }
-    if (id.isEmpty()) return {};
+    if (id.isEmpty() || id == QStringLiteral("0")) return {};
+    const auto firstString = [&item](std::initializer_list<const char *> keys, const QString &fallback = {}) {
+        for (const char *key : keys) {
+            const QString candidate = item.value(QString::fromLatin1(key)).toString().trimmed();
+            if (!candidate.isEmpty()) return candidate;
+        }
+        return fallback;
+    };
+    const auto firstCount = [&item](std::initializer_list<const char *> keys) {
+        for (const char *key : keys) {
+            const QJsonValue val = item.value(QString::fromLatin1(key));
+            if (val.isDouble() || val.isString()) {
+                const int count = val.toVariant().toInt();
+                if (count > 0) return count;
+            }
+        }
+        return 0;
+    };
     return QJsonObject{
         {"id", id},
-        {"name", item.value("dissname").toString(item.value("diss_name").toString(item.value("title").toString(item.value("name").toString(item.value("dirname").toString("QQ音乐歌单")))))},
-        {"cover", highResolutionCover(item.value("logo").toString(item.value("cover").toString(item.value("imgurl").toString(item.value("picurl").toString(item.value("coverUrl").toString(item.value("pic_url").toString()))))), "qq")},
-        {"trackCount", item.value("songnum").toInt(item.value("song_cnt").toInt(item.value("songCount").toInt(item.value("total_song_num").toInt(item.value("total").toInt(item.value("count").toInt())))))},
+        {"name", firstString({"dissname", "diss_name", "dirName", "dirname", "title", "name"}, QStringLiteral("QQ音乐歌单"))},
+        {"cover", highResolutionCover(firstString({"logo", "cover", "imgurl", "picurl", "picUrl", "bigpicUrl", "coverUrl", "pic_url"}), "qq")},
+        {"trackCount", firstCount({"songnum", "songNum", "song_cnt", "songCount", "total_song_num", "total", "count"})},
         {"source", "qq"}
     };
 }
@@ -483,10 +500,10 @@ MusicBridge::MusicBridge(QObject *parent)
     m_storageSaveTimer.setSingleShot(true);
     m_storageSaveTimer.setInterval(300);
     connect(&m_storageSaveTimer, &QTimer::timeout, this, &MusicBridge::flushLegacyStorage);
-    m_player.setAudioOutput(&m_audio);
-    m_audio.setVolume(0.80);
+    m_player.setVolume(0.80f);
     prepareAudioOutput();
-    m_settings = {{"audioQuality", "high"}, {"lyricAnimation", true},
+    m_settings = {{"audioQuality", "high"}, {"audioEffectMode", "stereo"}, {"channelBalance", 0},
+                  {"lyricAnimation", true},
                   {"lyricGlow", true}, {"lyricBlur", true},
                   {"lyricZoom", true}, {"lyricFade", true},
                   {"lyricStagger", true}, {"karaokeAnimation", "slide"},
@@ -533,8 +550,8 @@ MusicBridge::MusicBridge(QObject *parent)
     m_loginTimer.setInterval(1800);
     connect(&m_loginTimer, &QTimer::timeout, this, &MusicBridge::pollLoginQr);
 
-    connect(&m_player, &QMediaPlayer::positionChanged, this, &MusicBridge::refreshPosition);
-    connect(&m_player, &QMediaPlayer::durationChanged, this, [this](qint64 value) {
+    connect(&m_player, &SpatialAudioPlayer::positionChanged, this, &MusicBridge::refreshPosition);
+    connect(&m_player, &SpatialAudioPlayer::durationChanged, this, [this](qint64 value) {
         emit durationChanged(int(value));
         const QString source = m_current.value(QStringLiteral("source")).toString();
         const QJsonObject account = m_accounts.value(source).toObject();
@@ -558,7 +575,7 @@ MusicBridge::MusicBridge(QObject *parent)
                 requestPlayUrl(m_current, true);
         });
     });
-    connect(&m_player, &QMediaPlayer::playbackStateChanged, this, [this] {
+    connect(&m_player, &SpatialAudioPlayer::playbackStateChanged, this, [this] {
         emit playingChanged(isPlaying());
         if (isPlaying()) {
             m_consecutivePlaybackFailures = 0;
@@ -568,7 +585,7 @@ MusicBridge::MusicBridge(QObject *parent)
             && !m_desktopLyricActive)
             toggle_desktop_lyric();
     });
-    connect(&m_player, &QMediaPlayer::errorOccurred, this, [this](QMediaPlayer::Error, const QString &message) {
+    connect(&m_player, &SpatialAudioPlayer::errorOccurred, this, [this](QMediaPlayer::Error, const QString &message) {
         appendTrace(QByteArray("player:error=") + message.toUtf8());
         if (!m_current.isEmpty() && m_current.value(QStringLiteral("source")).toString() != QStringLiteral("local")
             && !m_playRecoveryAttempted) {
@@ -583,7 +600,7 @@ MusicBridge::MusicBridge(QObject *parent)
         skipUnavailableTrack(message.isEmpty()
             ? QStringLiteral("当前歌曲无法播放") : message);
     });
-    connect(&m_player, &QMediaPlayer::mediaStatusChanged, this, [this](QMediaPlayer::MediaStatus status) {
+    connect(&m_player, &SpatialAudioPlayer::mediaStatusChanged, this, [this](QMediaPlayer::MediaStatus status) {
         appendTrace(QByteArray("player:status=") + QByteArray::number(int(status)));
         if (status != QMediaPlayer::EndOfMedia) return;
         // 与原版 AudioController 一致：单曲循环只重播当前曲，其余模式切下一首。
@@ -639,10 +656,10 @@ void MusicBridge::setDesktopLyricWindow(QWindow *window) { m_desktopLyricWindow 
 void MusicBridge::prepareAudioOutput()
 {
     const QAudioDevice device = QMediaDevices::defaultAudioOutput();
-    if (!device.isNull() && m_audio.device() != device)
-        m_audio.setDevice(device);
-    m_audio.setVolume(std::clamp(m_volume, 0, 100) / 100.0);
-    m_audio.setMuted(m_muted);
+    if (!device.isNull())
+        m_player.setAudioDevice(device);
+    m_player.setVolume(float(std::clamp(m_volume, 0, 100)) / 100.0f);
+    m_player.setMuted(m_muted);
     appendTrace(QByteArray("audio:device=") + device.description().toUtf8()
                 + " volume=" + QByteArray::number(m_volume)
                 + " muted=" + (m_muted ? "1" : "0"));
@@ -767,8 +784,10 @@ void MusicBridge::loadLegacyStorage()
     m_shuffle = m_settings.value("shuffle").toBool(false);
     m_muted = m_settings.value(QStringLiteral("muted")).toBool(false);
     m_volumeBeforeMute = std::max(1, m_settings.value(QStringLiteral("volumeBeforeMute")).toInt(m_volume));
-    m_audio.setVolume(m_volume / 100.0);
-    m_audio.setMuted(m_muted);
+    m_player.setVolume(float(m_volume) / 100.0f);
+    m_player.setMuted(m_muted);
+    m_player.setEffectMode(m_settings.value(QStringLiteral("audioEffectMode")).toString(QStringLiteral("stereo")));
+    m_player.setChannelBalance(float(std::clamp(m_settings.value(QStringLiteral("channelBalance")).toInt(0), -100, 100)) / 100.0f);
     for (auto accountIt = m_accounts.constBegin(); accountIt != m_accounts.constEnd(); ++accountIt)
         cacheAvatar(accountIt.value().toObject().value("avatarUrl").toString(), accountIt.key());
 }
@@ -976,10 +995,17 @@ void MusicBridge::probeLocalApi(int attemptsRemaining)
         appendTrace("sidecar:ready");
         const QString neteaseUserId = m_accounts.value(QStringLiteral("netease")).toObject()
                                            .value(QStringLiteral("userId")).toString();
-        if (!m_cookie.isEmpty() && !neteaseUserId.isEmpty())
+        if (!m_cookie.isEmpty() && !neteaseUserId.isEmpty()) {
             requestNeteaseVipInfo(neteaseUserId);
-        if (!m_qqCookie.isEmpty() && m_accounts.contains(QStringLiteral("qq")))
+            if (m_userPlaylistsByPlatform.value(QStringLiteral("netease")).toArray().isEmpty())
+                requestUserPlaylists(neteaseUserId, true);
+        }
+        const QString qqUserId = m_accounts.value(QStringLiteral("qq")).toObject()
+                                      .value(QStringLiteral("userId")).toString();
+        if (!m_qqCookie.isEmpty() && !qqUserId.isEmpty()) {
             requestQqVipInfo();
+            requestQqUserPlaylists(qqUserId, true);
+        }
         load_home_recommendations();
         return;
     }
@@ -1025,9 +1051,9 @@ void MusicBridge::refreshSidecarCookies()
 
 int MusicBridge::activeIndex() const
 {
-    // 支持与原版一致的每首歌歌词快慢偏移（正 = 提前）。
-    const double offsetSeconds = m_lyricOffset / 1000.0;
-    return lyric_index_at(int(m_player.position() + offsetSeconds * 1000.0));
+    // 默认提前 +250ms 补偿音频输出/解码延迟，并叠加单曲歌词快慢偏移（正 = 提前）。
+    constexpr int kDefaultLyricCompensationMs = 250;
+    return lyric_index_at(int(positionMs() + kDefaultLyricCompensationMs + m_lyricOffset));
 }
 
 int MusicBridge::lyric_index_at(int adjustedMilliseconds) const
@@ -1158,7 +1184,23 @@ void MusicBridge::open_playlist(const QString &name, const QString &query, const
     set_view_mode("playlist_detail");
     requestSearch(m_searchQuery);
 }
-void MusicBridge::set_view_mode(const QString &mode) { if (m_viewMode != mode) { m_viewMode = mode; emit viewModeChanged(mode); } }
+void MusicBridge::set_view_mode(const QString &mode)
+{
+    const bool changed = (m_viewMode != mode);
+    if (changed) {
+        m_viewMode = mode;
+        emit viewModeChanged(mode);
+    }
+    if (changed && mode == QStringLiteral("discover")) {
+        m_activePlaylistKey.clear();
+        const QJsonArray cachedHome = m_homeSongsByPlatform.value(m_platform).toArray();
+        if (!cachedHome.isEmpty()) {
+            if (m_songs != cachedHome) setSongs(cachedHome);
+        } else if (m_sidecarReady) {
+            load_home_recommendations();
+        }
+    }
+}
 
 void MusicBridge::requestHome()
 {
@@ -1191,24 +1233,16 @@ void MusicBridge::requestFastHomeSongs()
 {
     const QString source = m_platform;
     const quint64 contentSerial = m_contentRequestSerial;
-    const QString query = QStringLiteral("热门歌曲");
-    QUrl url;
-    if (source == QStringLiteral("qq")) {
-        url = QUrl(QStringLiteral("http://127.0.0.1:") + QString::number(m_qqPort)
-                   + QStringLiteral("/getSearchByKey"));
-        QUrlQuery params;
-        params.addQueryItem(QStringLiteral("key"), query);
-        params.addQueryItem(QStringLiteral("limit"), QStringLiteral("30"));
-        params.addQueryItem(QStringLiteral("page"), QStringLiteral("1"));
-        url.setQuery(params);
-    } else {
-        return;
-    }
+    if (source != QStringLiteral("qq")) return;
+
+    QUrl url(QStringLiteral("http://127.0.0.1:") + QString::number(m_qqPort)
+             + QStringLiteral("/getNewSongs"));
+    QUrlQuery params;
+    params.addQueryItem(QStringLiteral("type"), QStringLiteral("5"));
+    url.setQuery(params);
 
     QNetworkRequest request(url);
-    request.setRawHeader("User-Agent", "Mozilla/5.0");
-    request.setRawHeader("Referer", "https://y.qq.com/");
-    request.setTransferTimeout(8000);
+    request.setTransferTimeout(12000);
     auto *reply = m_network.get(request);
     connect(reply, &QNetworkReply::finished, this,
             [this, reply, source, contentSerial] {
@@ -1217,8 +1251,28 @@ void MusicBridge::requestFastHomeSongs()
         reply->deleteLater();
         if (!ok || payload.isEmpty() || source != m_platform
             || contentSerial != m_contentRequestSerial) return;
-        handleQqSongs(payload);
-        cacheCurrentHomeSongs();
+
+        const QJsonObject root = QJsonDocument::fromJson(payload).object();
+        const QJsonArray songlist = root.value(QStringLiteral("response")).toObject()
+            .value(QStringLiteral("new_song")).toObject()
+            .value(QStringLiteral("data")).toObject()
+            .value(QStringLiteral("songlist")).toArray();
+        if (songlist.isEmpty()) return;
+
+        const QByteArray normalized = QJsonDocument(
+            QJsonObject{{QStringLiteral("data"), QJsonObject{{QStringLiteral("list"), songlist}}}})
+            .toJson(QJsonDocument::Compact);
+        const QJsonArray prevSongs = m_songs;
+        handleQqSongs(normalized);
+        if (!m_songs.isEmpty()) {
+            m_homeSongsByPlatform.insert(QStringLiteral("qq"), m_songs);
+            saveLegacyStorage();
+            // 如果请求回来时用户已经切去了歌单详情/搜索页，只静默更新首页缓存，不覆盖当前页面列表
+            if (m_viewMode != QStringLiteral("discover") && !prevSongs.isEmpty()) {
+                m_songs = prevSongs;
+                emit songsChanged();
+            }
+        }
     });
 }
 
@@ -1373,23 +1427,9 @@ void MusicBridge::requestQqHome()
             });
         }
         if (!playlists.isEmpty()) setHomePlaylists(playlists);
-        const QJsonObject item = list.first().toObject();
-        const QString id = item.value(QStringLiteral("dissid")).toVariant().toString().isEmpty()
-            ? item.value(QStringLiteral("id")).toVariant().toString()
-            : item.value(QStringLiteral("dissid")).toVariant().toString();
-        if (id.isEmpty()) {
-            setBusy(false);
-            setLastError(QStringLiteral("QQ 音乐推荐歌单数据无效"));
-            show_toast(m_lastError);
-            return;
-        }
-        requestQqPlaylistDetail(QJsonObject{
-            {QStringLiteral("id"), QStringLiteral("qq_pl_") + id},
-            {QStringLiteral("name"), item.value(QStringLiteral("dissname")).toString()},
-            {QStringLiteral("cover"), item.value(QStringLiteral("imgurl")).toString()},
-            {QStringLiteral("source"), QStringLiteral("qq")},
-            {QStringLiteral("_home"), true}
-        });
+        // 首页推荐单曲已由 requestFastHomeSongs() 通过 /getNewSongs 直接拉取，
+        // 不再拿推荐列表第一张（常为私密歌单）去回退搜索歌单标题导致全是同名翻唱。
+        setBusy(false);
     });
 }
 
@@ -1786,7 +1826,10 @@ void MusicBridge::cacheCover(const QString &coverUrl)
         if (!target.open(QIODevice::WriteOnly) || target.write(bytes) != bytes.size() || !target.commit()) return;
         const bool isCurrentCover = m_current.value("cover").toString() == coverUrl;
         replaceCoverWithCachedFile(coverUrl, cachedUrl);
-        if (isCurrentCover) requestCoverPalette(cachedUrl);
+        if (isCurrentCover) {
+            ++m_paletteRequestSerial;
+            computeFluidPalette(probe);
+        }
     });
 }
 
@@ -1890,23 +1933,43 @@ void MusicBridge::replaceAvatarWithCachedFile(const QString &platform, const QSt
 
 void MusicBridge::requestCoverPalette(const QString &coverUrl)
 {
+    const quint64 serial = ++m_paletteRequestSerial;
     if (coverUrl.isEmpty()) return;
-    // 封面缓存成功后 m_current.cover 会替换为 file:// 本地路径，而
-    // QNetworkAccessManager 不支持 file 协议，直接读文件，否则缓存封面
-    // 会卡在"调色板永不更新"。
+    // 封面缓存成功后 m_current.cover 会替换为 file:// 本地路径，直接同步读文件。
     if (!coverUrl.startsWith(QStringLiteral("http"))) {
-        computeFluidPalette(QImage(QUrl(coverUrl).toLocalFile()));
-        return;
+        const QString localPath = coverUrl.startsWith(QStringLiteral("file:"))
+            ? QUrl(coverUrl).toLocalFile() : coverUrl;
+        QImage localImg(localPath);
+        if (!localImg.isNull()) {
+            computeFluidPalette(localImg);
+            return;
+        }
+    }
+    // 如果 HTTP 封面已经在磁盘缓存里，直接 0 延时取色，不再等待网络下载。
+    if (coverUrl.startsWith(QStringLiteral("http"))) {
+        const QString key = QString::fromLatin1(QCryptographicHash::hash(
+            coverUrl.toUtf8(), QCryptographicHash::Sha256).toHex());
+        const QString cachedPath = QDir(QStandardPaths::writableLocation(
+            QStandardPaths::CacheLocation)).filePath(
+                QStringLiteral("BetaMusicPlayerQt/covers/") + key + QStringLiteral(".jpg"));
+        if (QFile::exists(cachedPath)) {
+            QImage cachedImg(cachedPath);
+            if (!cachedImg.isNull()) {
+                computeFluidPalette(cachedImg);
+                return;
+            }
+        }
     }
     QNetworkRequest request{QUrl(coverUrl)};
     request.setRawHeader("User-Agent", "Mozilla/5.0");
     request.setRawHeader("Referer", coverReferer(coverUrl));
     auto *reply = m_network.get(request);
     limitImageDownload(reply);
-    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, serial] {
         QImage image;
         image.loadFromData(reply->readAll());
         reply->deleteLater();
+        if (serial != m_paletteRequestSerial) return;
         computeFluidPalette(image);
     });
 }
@@ -1915,45 +1978,109 @@ void MusicBridge::computeFluidPalette(QImage image)
 {
     if (image.isNull()) return;
     image = image.convertToFormat(QImage::Format_RGB32).scaled(
-        48, 48, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        64, 64, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
 
-    auto desaturate = [](int r, int g, int b) -> QColor {
-        const double gray = r * 0.299 + g * 0.587 + b * 0.114;
-        const double mix = 0.45;
-        const int nr = std::clamp(int(std::round(gray + (r - gray) * mix)), 0, 255);
-        const int ng = std::clamp(int(std::round(gray + (g - gray) * mix)), 0, 255);
-        const int nb = std::clamp(int(std::round(gray + (b - gray) * mix)), 0, 255);
-        return QColor(nr, ng, nb);
-    };
-
-    struct Region { int x, y, w, h; };
-    const Region regions[4] = {
-        {0, 0, 24, 24},   // Top-Left (Color A)
-        {24, 0, 24, 24},  // Top-Right (Color B)
-        {24, 24, 24, 24}, // Bottom-Right (Color C)
-        {0, 24, 24, 24}   // Bottom-Left (Color D)
-    };
-
-    QJsonArray palette;
-    for (int i = 0; i < 4; ++i) {
-        const auto &reg = regions[i];
-        quint64 rSum = 0, gSum = 0, bSum = 0;
+    // 1. 量化直方图提取封面真实主色调（优先保留有饱和度的主题色，避免平均成灰蓝色）。
+    struct ColorBin {
+        quint64 rSum = 0;
+        quint64 gSum = 0;
+        quint64 bSum = 0;
         int count = 0;
-        for (int y = reg.y; y < reg.y + reg.h; ++y) {
-            const QRgb *line = reinterpret_cast<const QRgb *>(image.constScanLine(y));
-            for (int x = reg.x; x < reg.x + reg.w; ++x) {
-                const QColor c(line[x]);
-                rSum += c.red();
-                gSum += c.green();
-                bSum += c.blue();
-                ++count;
-            }
-        }
-        if (count > 0) {
-            const QColor desat = desaturate(int(rSum / count), int(gSum / count), int(bSum / count));
-            palette.append(desat.name(QColor::HexRgb));
+        double score = 0.0;
+        QColor avgColor;
+    };
+    constexpr int kSteps = 12;
+    QVector<ColorBin> bins(kSteps * kSteps * kSteps);
+    for (int y = 0; y < image.height(); ++y) {
+        const QRgb *line = reinterpret_cast<const QRgb *>(image.constScanLine(y));
+        for (int x = 0; x < image.width(); ++x) {
+            const QColor c(line[x]);
+            const int r = c.red(), g = c.green(), b = c.blue();
+            const int ri = std::min(kSteps - 1, r * kSteps / 256);
+            const int gi = std::min(kSteps - 1, g * kSteps / 256);
+            const int bi = std::min(kSteps - 1, b * kSteps / 256);
+            auto &bin = bins[(ri * kSteps + gi) * kSteps + bi];
+            bin.rSum += r;
+            bin.gSum += g;
+            bin.bSum += b;
+            bin.count += 1;
         }
     }
+
+    QVector<ColorBin> candidates;
+    candidates.reserve(256);
+    for (auto &bin : bins) {
+        if (bin.count < 4) continue;
+        const int r = int(bin.rSum / bin.count);
+        const int g = int(bin.gSum / bin.count);
+        const int b = int(bin.bSum / bin.count);
+        bin.avgColor = QColor(r, g, b);
+        float h = 0.0f, s = 0.0f, v = 0.0f;
+        bin.avgColor.getHsvF(&h, &s, &v);
+        // 压低纯黑/纯白噪点权重，突出专辑封面中真正辨识度高的色块
+        double weight = 0.22 + std::pow(double(s), 1.35) * 2.2;
+        if (v < 0.10f) weight *= 0.18;
+        else if (v > 0.93f && s < 0.14f) weight *= 0.22;
+        else weight *= (1.12 - std::abs(double(v) - 0.56) * 0.55);
+        bin.score = std::pow(double(bin.count), 0.72) * weight;
+        candidates.append(bin);
+    }
+    std::sort(candidates.begin(), candidates.end(), [](const ColorBin &a, const ColorBin &b) {
+        return a.score > b.score;
+    });
+
+    auto rgbDistance = [](const QColor &a, const QColor &b) -> double {
+        const double dr = a.red() - b.red();
+        const double dg = a.green() - b.green();
+        const double db = a.blue() - b.blue();
+        return std::sqrt(dr * dr * 0.30 + dg * dg * 0.59 + db * db * 0.11);
+    };
+
+    auto tuneForFluid = [](const QColor &raw) -> QColor {
+        float h = 0.0f, s = 0.0f, v = 0.0f;
+        raw.getHsvF(&h, &s, &v);
+        if (h < 0.0f) {
+            // 纯灰白/黑白封面：保留柔和中性灰阶，不强行染蓝
+            const float nv = std::clamp(v, 0.28f, 0.68f);
+            return QColor::fromHsvF(0.0f, 0.04f, nv);
+        }
+        // 保留真实色相与色彩鲜明度，适度约束亮度让暗色流体层次分明
+        const float ns = s < 0.12f ? s * 1.1f : std::clamp(s * 1.08f, 0.30f, 0.90f);
+        const float nv = std::clamp(v, 0.38f, 0.84f);
+        return QColor::fromHsvF(h, ns, nv);
+    };
+
+    QVector<QColor> picked;
+    for (double minDist : {46.0, 26.0, 12.0}) {
+        for (const auto &cand : candidates) {
+            if (picked.size() >= 4) break;
+            bool distinct = true;
+            for (const QColor &existing : picked) {
+                if (rgbDistance(existing, cand.avgColor) < minDist) {
+                    distinct = false;
+                    break;
+                }
+            }
+            if (distinct) picked.append(cand.avgColor);
+        }
+        if (picked.size() >= 4) break;
+    }
+
+    // 单色/极简封面兜底：从已有主色衍生明暗和微调色相，保证 4 个流体团协调
+    if (picked.isEmpty()) picked.append(QColor(0x44, 0x73, 0xb8));
+    while (picked.size() < 4) {
+        const QColor base = picked.at(picked.size() % picked.size());
+        float h = 0.0f, s = 0.0f, v = 0.0f;
+        base.getHsvF(&h, &s, &v);
+        const int idx = picked.size();
+        const float nh = h < 0.0f ? 0.0f : std::fmod(h + (idx == 1 ? 0.055f : idx == 2 ? 0.945f : 0.11f), 1.0f);
+        const float nv = std::clamp(v * (idx == 1 ? 0.78f : idx == 2 ? 1.14f : 0.66f), 0.28f, 0.85f);
+        picked.append(QColor::fromHsvF(nh, s, nv));
+    }
+
+    QJsonArray palette;
+    for (int i = 0; i < 4; ++i)
+        palette.append(tuneForFluid(picked.at(i)).name(QColor::HexRgb));
 
     if (palette.size() == 4) {
         m_fluidColors = palette;
@@ -2373,10 +2500,10 @@ void MusicBridge::set_volume(int value)
     if (m_volume > 0) m_volumeBeforeMute = m_volume;
     if (m_muted && m_volume > 0) {
         m_muted = false;
-        m_audio.setMuted(false);
+        m_player.setMuted(false);
         emit mutedChanged(false);
     }
-    m_audio.setVolume(m_volume / 100.0);
+    m_player.setVolume(float(m_volume) / 100.0f);
     saveLegacyStorage();
     emit volumeChanged(m_volume);
 }
@@ -2384,7 +2511,7 @@ void MusicBridge::toggle_mute()
 {
     if (!m_muted && m_volume > 0) m_volumeBeforeMute = m_volume;
     m_muted = !m_muted;
-    m_audio.setMuted(m_muted);
+    m_player.setMuted(m_muted);
     saveLegacyStorage();
     emit mutedChanged(m_muted);
 }
@@ -2402,6 +2529,59 @@ void MusicBridge::set_audio_quality(const QString &quality)
     invalidatePlayUrlCache();
     saveSettings();
     emit settingsChanged();
+}
+
+QString MusicBridge::audioEffectMode() const
+{
+    return m_player.effectMode();
+}
+
+int MusicBridge::channelBalance() const
+{
+    return int(std::lround(m_player.channelBalance() * 100.0f));
+}
+
+void MusicBridge::set_audio_effect_mode(const QString &mode)
+{
+    const QString prev = m_player.effectMode();
+    m_player.setEffectMode(mode);
+    const QString normalized = m_player.effectMode();
+    if (normalized == prev && m_settings.value(QStringLiteral("audioEffectMode")).toString() == normalized)
+        return;
+    m_settings.insert(QStringLiteral("audioEffectMode"), normalized);
+    saveSettings();
+    emit settingsChanged();
+    emit audioEffectChanged();
+}
+
+void MusicBridge::cycle_audio_effect_mode()
+{
+    static const QStringList kModes = {
+        QStringLiteral("stereo"),
+        QStringLiteral("wide"),
+        QStringLiteral("surround"),
+        QStringLiteral("surround8d")
+    };
+    const int idx = kModes.indexOf(m_player.effectMode());
+    const QString nextMode = kModes.at((idx + 1) % kModes.size());
+    set_audio_effect_mode(nextMode);
+    QString label = QStringLiteral("原声双声道");
+    if (nextMode == QStringLiteral("wide")) label = QStringLiteral("宽广双声道");
+    else if (nextMode == QStringLiteral("surround")) label = QStringLiteral("3D 环绕音");
+    else if (nextMode == QStringLiteral("surround8d")) label = QStringLiteral("8D 动态环绕");
+    show_toast(QStringLiteral("音效模式已切换为：") + label);
+}
+
+void MusicBridge::set_channel_balance(int balance)
+{
+    const int clamped = std::clamp(balance, -100, 100);
+    if (channelBalance() == clamped && m_settings.value(QStringLiteral("channelBalance")).toInt(0) == clamped)
+        return;
+    m_player.setChannelBalance(float(clamped) / 100.0f);
+    m_settings.insert(QStringLiteral("channelBalance"), clamped);
+    saveSettings();
+    emit settingsChanged();
+    emit audioEffectChanged();
 }
 void MusicBridge::set_lyric_offset(int milliseconds)
 {
@@ -2752,12 +2932,12 @@ void MusicBridge::requestQqVipInfo()
     });
 }
 
-void MusicBridge::requestQqUserPlaylists(const QString &uin)
+void MusicBridge::requestQqUserPlaylists(const QString &uin, bool silent)
 {
-    requestQqCreatedPlaylists(uin);
+    requestQqCreatedPlaylists(uin, silent);
 }
 
-void MusicBridge::requestQqCreatedPlaylists(const QString &uin)
+void MusicBridge::requestQqCreatedPlaylists(const QString &uin, bool silent)
 {
     QUrl url(QStringLiteral("http://127.0.0.1:") + QString::number(m_qqPort) + QStringLiteral("/user/getUserPlaylists"));
     QUrlQuery query;
@@ -2766,7 +2946,7 @@ void MusicBridge::requestQqCreatedPlaylists(const QString &uin)
     query.addQueryItem("limit", "50");
     url.setQuery(query);
     auto *reply = m_network.get(QNetworkRequest(url));
-    connect(reply, &QNetworkReply::finished, this, [this, reply, uin] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, uin, silent] {
         const QJsonObject root = QJsonDocument::fromJson(reply->readAll()).object();
         reply->deleteLater();
         QJsonObject data = root.value("response").toObject().value("data").toObject();
@@ -2781,11 +2961,11 @@ void MusicBridge::requestQqCreatedPlaylists(const QString &uin)
             const QJsonObject playlist = qqPlaylistFromJson(value.toObject());
             if (!playlist.isEmpty()) created.append(playlist);
         }
-        requestQqLikedPlaylist(uin, created);
+        requestQqLikedPlaylist(uin, created, silent);
     });
 }
 
-void MusicBridge::requestQqLikedPlaylist(const QString &uin, const QJsonArray &createdPlaylists)
+void MusicBridge::requestQqLikedPlaylist(const QString &uin, const QJsonArray &createdPlaylists, bool silent)
 {
     QUrl url(QStringLiteral("http://127.0.0.1:") + QString::number(m_qqPort)
              + QStringLiteral("/user/getUserLikedSongs"));
@@ -2795,17 +2975,23 @@ void MusicBridge::requestQqLikedPlaylist(const QString &uin, const QJsonArray &c
     query.addQueryItem(QStringLiteral("limit"), QStringLiteral("50"));
     url.setQuery(query);
     auto *reply = m_network.get(QNetworkRequest(url));
-    connect(reply, &QNetworkReply::finished, this, [this, reply, uin, createdPlaylists] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, uin, createdPlaylists, silent] {
         const QJsonObject root = QJsonDocument::fromJson(reply->readAll()).object();
         reply->deleteLater();
         QJsonArray merged = createdPlaylists;
         QJsonObject data = root.value(QStringLiteral("response")).toObject()
                                .value(QStringLiteral("data")).toObject();
         if (data.isEmpty()) data = root.value(QStringLiteral("data")).toObject();
+        const QJsonArray songs = data.value(QStringLiteral("songs")).toArray();
+        const QJsonObject firstLiked = songs.isEmpty() ? QJsonObject() : songs.first().toObject();
         QJsonObject likedInfo = data.value(QStringLiteral("info")).toObject();
         if (likedInfo.isEmpty()) {
-            const QJsonArray songs = data.value(QStringLiteral("songs")).toArray();
-            if (!songs.isEmpty()) likedInfo = songs.first().toObject();
+            likedInfo = firstLiked;
+        } else if (!firstLiked.isEmpty() && !likedInfo.contains(QStringLiteral("picurl"))
+                   && !likedInfo.contains(QStringLiteral("logo"))
+                   && !likedInfo.contains(QStringLiteral("cover"))) {
+            const QString picUrl = firstLiked.value(QStringLiteral("picurl")).toString();
+            if (!picUrl.isEmpty()) likedInfo.insert(QStringLiteral("picurl"), picUrl);
         }
         if (!likedInfo.isEmpty()) {
             if (!likedInfo.contains(QStringLiteral("dissid")))
@@ -2824,11 +3010,11 @@ void MusicBridge::requestQqLikedPlaylist(const QString &uin, const QJsonArray &c
             }
             if (!playlist.isEmpty() && !duplicate) merged.prepend(playlist);
         }
-        requestQqCollectedPlaylists(uin, merged);
+        requestQqCollectedPlaylists(uin, merged, silent);
     });
 }
 
-void MusicBridge::requestQqCollectedPlaylists(const QString &uin, const QJsonArray &createdPlaylists)
+void MusicBridge::requestQqCollectedPlaylists(const QString &uin, const QJsonArray &createdPlaylists, bool silent)
 {
     QUrl url(QStringLiteral("http://127.0.0.1:") + QString::number(m_qqPort) + QStringLiteral("/user/getUserCollectedSongLists"));
     QUrlQuery query;
@@ -2837,7 +3023,7 @@ void MusicBridge::requestQqCollectedPlaylists(const QString &uin, const QJsonArr
     query.addQueryItem("limit", "50");
     url.setQuery(query);
     auto *reply = m_network.get(QNetworkRequest(url));
-    connect(reply, &QNetworkReply::finished, this, [this, reply, createdPlaylists] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, createdPlaylists, silent] {
         const QJsonObject root = QJsonDocument::fromJson(reply->readAll()).object();
         reply->deleteLater();
 
@@ -2845,11 +3031,13 @@ void MusicBridge::requestQqCollectedPlaylists(const QString &uin, const QJsonArr
         QJsonObject response = root.value("response").toObject();
         if (response.isEmpty()) response = root;
         const QJsonObject data = response.value("data").toObject();
-        raw = data.value("vecSongList").toArray();
+        raw = data.value("cdlist").toArray();
+        if (raw.isEmpty()) raw = data.value("vecSongList").toArray();
         if (raw.isEmpty()) raw = data.value("vecDiss").toArray();
         if (raw.isEmpty()) raw = data.value("songlist").toArray();
         if (raw.isEmpty()) raw = data.value("list").toArray();
         if (raw.isEmpty()) raw = data.value("playlists").toArray();
+        if (raw.isEmpty()) raw = response.value("cdlist").toArray();
         if (raw.isEmpty()) raw = response.value("vecSongList").toArray();
         if (raw.isEmpty()) raw = response.value("vecDiss").toArray();
         if (raw.isEmpty()) raw = response.value("songlist").toArray();
@@ -2868,8 +3056,7 @@ void MusicBridge::requestQqCollectedPlaylists(const QString &uin, const QJsonArr
             seen.insert(value.toObject().value("id").toString());
         }
         for (const QJsonValue &value : collected) {
-            const QString qqId = value.toObject().value("id").toString();
-              const QString id = qqId;
+            const QString id = value.toObject().value("id").toString();
             if (id.isEmpty() || seen.contains(id)) continue;
             seen.insert(id);
             merged.append(value);
@@ -2879,14 +3066,18 @@ void MusicBridge::requestQqCollectedPlaylists(const QString &uin, const QJsonArr
         // 用户侧边栏清空；任一接口成功返回歌单时再替换缓存。
         if (merged.isEmpty())
             merged = m_userPlaylistsByPlatform.value(QStringLiteral("qq")).toArray();
-        m_userPlaylists = merged;
         m_userPlaylistsByPlatform.insert("qq", merged);
         saveLegacyStorage();
-        emit userPlaylistsChanged();
-        m_loginStatus = QStringLiteral("QQ 音乐登录成功");
-        emit loginStateChanged();
-        if (m_loginModalOpen) { m_loginModalOpen = false; emit loginModalChanged(false); }
-        show_toast(QStringLiteral("QQ 音乐账号已同步"));
+        if (m_platform == QStringLiteral("qq")) {
+            m_userPlaylists = merged;
+            emit userPlaylistsChanged();
+        }
+        if (!silent) {
+            m_loginStatus = QStringLiteral("QQ 音乐登录成功");
+            emit loginStateChanged();
+            if (m_loginModalOpen) { m_loginModalOpen = false; emit loginModalChanged(false); }
+            show_toast(QStringLiteral("QQ 音乐账号已同步"));
+        }
     });
 }
 
@@ -2990,12 +3181,12 @@ void MusicBridge::requestNeteaseVipInfo(const QString &userId)
     });
 }
 
-void MusicBridge::requestUserPlaylists(const QString &userId)
+void MusicBridge::requestUserPlaylists(const QString &userId, bool silent)
 {
     QUrlQuery query; query.addQueryItem("uid", userId); query.addQueryItem("limit", "50");
     QNetworkRequest request{localApiUrl(QStringLiteral("/user/playlist"), query)};
     auto *reply = m_network.get(request);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, userId] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, userId, silent] {
         const QJsonArray raw = QJsonDocument::fromJson(reply->readAll()).object().value("playlist").toArray();
         reply->deleteLater();
         QJsonArray playlists;
@@ -3005,13 +3196,17 @@ void MusicBridge::requestUserPlaylists(const QString &userId)
                 {"name", item.value("name")}, {"cover", highResolutionCover(item.value("coverImgUrl").toString(), "netease")},
                 {"trackCount", item.value("trackCount")}, {"source", "netease"}});
         }
-        m_userPlaylists = playlists;
         m_userPlaylistsByPlatform.insert("netease", playlists);
         saveLegacyStorage();
-        emit userPlaylistsChanged();
-        m_loginStatus = QStringLiteral("登录成功"); emit loginStateChanged();
-        if (m_loginModalOpen) { m_loginModalOpen = false; emit loginModalChanged(false); }
-        show_toast(QStringLiteral("网易云音乐登录成功"));
+        if (m_platform == QStringLiteral("netease")) {
+            m_userPlaylists = playlists;
+            emit userPlaylistsChanged();
+        }
+        if (!silent) {
+            m_loginStatus = QStringLiteral("登录成功"); emit loginStateChanged();
+            if (m_loginModalOpen) { m_loginModalOpen = false; emit loginModalChanged(false); }
+            show_toast(QStringLiteral("网易云音乐登录成功"));
+        }
 
         // 同步用户喜欢的歌曲 ID 列表
         QUrlQuery likeQuery; likeQuery.addQueryItem("uid", userId);
@@ -3076,6 +3271,19 @@ void MusicBridge::open_user_playlist(int index)
     requestPlaylistDetail(m_userPlaylists.at(index).toObject());
 }
 
+void MusicBridge::refresh_user_playlists()
+{
+    if (m_platform == QStringLiteral("qq")) {
+        const QString uin = m_accounts.value(QStringLiteral("qq")).toObject().value(QStringLiteral("userId")).toString();
+        if (uin.isEmpty() || m_qqCookie.isEmpty()) { toggle_login_modal(); return; }
+        requestQqUserPlaylists(uin, false);
+        return;
+    }
+    const QString userId = m_accounts.value(QStringLiteral("netease")).toObject().value(QStringLiteral("userId")).toString();
+    if (userId.isEmpty() || m_cookie.isEmpty()) { toggle_login_modal(); return; }
+    requestUserPlaylists(userId, false);
+}
+
 void MusicBridge::open_home_playlist(int index)
 {
     if (index < 0 || index >= m_homePlaylists.size()) return;
@@ -3084,16 +3292,19 @@ void MusicBridge::open_home_playlist(int index)
 
 void MusicBridge::open_daily_playlist()
 {
-    if (m_songs.isEmpty()) return;
+    const QJsonArray cachedHome = m_homeSongsByPlatform.value(m_platform).toArray();
+    const QJsonArray dailySongs = cachedHome.isEmpty() ? m_songs : cachedHome;
+    if (dailySongs.isEmpty()) return;
+    if (m_songs != dailySongs) setSongs(dailySongs);
     m_playlistDetail = {
         {QStringLiteral("name"), m_platform == QStringLiteral("netease") ? QStringLiteral("每日推荐")
                                                                           : QStringLiteral("平台每日推荐")},
         {QStringLiteral("description"), QStringLiteral("从你的听歌轨迹中精选的每日推荐歌曲")},
-        {QStringLiteral("cover"), m_songs.first().toObject().value(QStringLiteral("cover")).toString()},
+        {QStringLiteral("cover"), dailySongs.first().toObject().value(QStringLiteral("cover")).toString()},
         {QStringLiteral("source"), m_platform},
-        {QStringLiteral("count"), m_songs.size()}
+        {QStringLiteral("count"), dailySongs.size()}
     };
-    m_queue = m_songs;
+    m_queue = dailySongs;
     emit playlistDetailChanged();
     emit queueChanged();
     set_view_mode(QStringLiteral("playlist_detail"));
@@ -3126,9 +3337,21 @@ qint64 MusicBridge::restorePlaylistCache(const QJsonObject &playlist)
         if (!cached.isEmpty()) m_playlistCache.insert(key, cached);
     }
 
-    const QJsonObject detail = cached.value(QStringLiteral("detail")).toObject();
+    QJsonObject detail = cached.value(QStringLiteral("detail")).toObject();
     const QJsonArray songs = cached.value(QStringLiteral("songs")).toArray();
     if (detail.isEmpty() || songs.isEmpty()) return -1;
+
+    const QString cachedCover = detail.value(QStringLiteral("cover")).toString();
+    if (cachedCover.isEmpty()
+        || cachedCover.contains(QStringLiteral("cover_love_"), Qt::CaseInsensitive)
+        || cachedCover.contains(QStringLiteral("default_cover"), Qt::CaseInsensitive)) {
+        const QString summaryCover = playlist.value(QStringLiteral("cover")).toString();
+        const QString firstSongCover = songs.first().toObject().value(QStringLiteral("cover")).toString();
+        const QString betterCover = (!summaryCover.isEmpty()
+                                     && !summaryCover.contains(QStringLiteral("cover_love_"), Qt::CaseInsensitive))
+            ? summaryCover : firstSongCover;
+        if (!betterCover.isEmpty()) detail.insert(QStringLiteral("cover"), betterCover);
+    }
 
     m_playlistDetail = detail;
     setSongs(songs);
@@ -3395,9 +3618,20 @@ void MusicBridge::requestQqPlaylistDetail(const QJsonObject &playlistSummary)
             if (playlistName.contains(QStringLiteral("我喜欢"))
                 || playlistName.contains(QStringLiteral("Favorite"), Qt::CaseInsensitive))
                 mergeSongsIntoFavorites(m_songs);
+            QString resolvedCover = highResolutionCover(detail.value("logo").toString(), "qq");
+            const bool isPlaceholderCover = resolvedCover.isEmpty()
+                || resolvedCover.contains(QStringLiteral("cover_love_"), Qt::CaseInsensitive)
+                || resolvedCover.contains(QStringLiteral("default_cover"), Qt::CaseInsensitive);
+            if (isPlaceholderCover) {
+                const QString summaryCover = highResolutionCover(playlistSummary.value("cover").toString(), "qq");
+                if (!summaryCover.isEmpty() && !summaryCover.contains(QStringLiteral("cover_love_"), Qt::CaseInsensitive))
+                    resolvedCover = summaryCover;
+                else if (!m_songs.isEmpty())
+                    resolvedCover = m_songs.first().toObject().value(QStringLiteral("cover")).toString();
+            }
             m_playlistDetail = {{"name", playlistName},
                 {"description", detail.value("desc").toString()},
-                {"cover", highResolutionCover(detail.value("logo").toString(playlistSummary.value("cover").toString()), "qq")},
+                {"cover", resolvedCover},
                 {"source", "qq"}, {"count", tracks.size()}};
             emit playlistDetailChanged();
             set_view_mode(QStringLiteral("playlist_detail"));

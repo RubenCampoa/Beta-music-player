@@ -12,6 +12,7 @@ ScrollView {
     contentHeight: browseColumn.y + browseColumn.implicitHeight
     bottomPadding: 0
     ScrollBar.vertical: AppScrollBar {}
+    SmoothWheel { flickable: root.contentItem }
     readonly property var songs: bridge.songsModel
     readonly property var homePlaylists: bridge.homePlaylistsModel
     property string activeCategory: "all"

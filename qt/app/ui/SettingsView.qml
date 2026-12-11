@@ -12,6 +12,7 @@ ScrollView {
     contentHeight: settingsColumn.y + settingsColumn.implicitHeight + 48
     bottomPadding: 0
     ScrollBar.vertical: AppScrollBar {}
+    SmoothWheel { flickable: root.contentItem }
     property var prefs: bridge.settings
     property var accountsData: bridge.accounts
 
@@ -74,12 +75,13 @@ ScrollView {
                 Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
 
                 Rectangle {
-                    Layout.preferredWidth: 152
+                    Layout.preferredWidth: Math.max(152, settingsVerText.implicitWidth + 28)
                     Layout.preferredHeight: 32
                     radius: 16
                     color: "#0d1f2937"
                     border.color: "#141f2937"
                     Text {
+                        id: settingsVerText
                         anchors.centerIn: parent
                         text: "Beta Music Player v" + appVersion
                         color: "#7b8594"
@@ -160,6 +162,134 @@ ScrollView {
                 QualityCard { Layout.fillWidth: true; qualityKey: "standard"; label: "标准音质"; detail: "128 Kbps" }
                 QualityCard { Layout.fillWidth: true; qualityKey: "high"; label: "极高音质"; detail: "320 Kbps" }
                 QualityCard { Layout.fillWidth: true; qualityKey: "lossless"; label: "无损音质"; detail: "FLAC / 平台最高可用" }
+            }
+        }
+
+        SettingSection {
+            Layout.topMargin: 32
+            title: "环绕音与双声道播放"
+            icon: "◎"
+            hint: "实时立体声 DSP 处理，播放中切换即时生效"
+            GridLayout {
+                Layout.fillWidth: true; columns: 2; columnSpacing: 12; rowSpacing: 10
+                AudioEffectCard { Layout.fillWidth: true; modeKey: "stereo"; label: "原声双声道"; detail: "标准左右双声道无损直通" }
+                AudioEffectCard { Layout.fillWidth: true; modeKey: "wide"; label: "宽广双声道"; detail: "中侧声场扩展，增强立体分离感" }
+                AudioEffectCard { Layout.fillWidth: true; modeKey: "surround"; label: "3D 环绕音"; detail: "跨耳早期反射 + 空间弥散混响" }
+                AudioEffectCard { Layout.fillWidth: true; modeKey: "surround8d"; label: "8D 动态环绕"; detail: "双耳相位差（ITD）360° 空间环绕" }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 68
+                radius: 12
+                color: "#0d1f2937"
+                border.color: "#121f2937"
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 16
+                    anchors.rightMargin: 16
+                    spacing: 14
+
+                    ColumnLayout {
+                        Layout.preferredWidth: 160
+                        spacing: 2
+                        Text { text: "左右声道平衡"; color: "#374151"; font.pixelSize: 13; font.bold: true }
+                        Text {
+                            text: bridge.channelBalance === 0
+                                  ? "双声道均衡 (0%)"
+                                  : (bridge.channelBalance < 0
+                                     ? "偏左声道 L " + Math.abs(bridge.channelBalance) + "%"
+                                     : "偏右声道 R " + bridge.channelBalance + "%")
+                            color: bridge.channelBalance !== 0 ? "#e11d48" : "#929aa7"
+                            font.pixelSize: 11
+                        }
+                    }
+
+                    Text { text: "L"; color: "#697689"; font.pixelSize: 11; font.bold: true }
+
+                    Item {
+                        id: balanceTrack
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 24
+
+                        Rectangle {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: parent.width
+                            height: 6
+                            radius: 3
+                            color: "#201f2937"
+
+                            // 中点刻度
+                            Rectangle {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 2
+                                height: 12
+                                radius: 1
+                                color: "#401f2937"
+                            }
+
+                            // 偏移高亮条
+                            Rectangle {
+                                readonly property real centerX: parent.width * 0.5
+                                readonly property real handleX: parent.width * ((bridge.channelBalance + 100) / 200.0)
+                                x: Math.min(centerX, handleX)
+                                width: Math.abs(handleX - centerX)
+                                height: parent.height
+                                radius: 3
+                                color: "#e11d48"
+                            }
+                        }
+
+                        Rectangle {
+                            width: 16
+                            height: 16
+                            radius: 8
+                            anchors.verticalCenter: parent.verticalCenter
+                            x: Math.max(0, Math.min(parent.width - width,
+                                parent.width * ((bridge.channelBalance + 100) / 200.0) - width / 2))
+                            color: "#ffffff"
+                            border.width: 2
+                            border.color: bridge.channelBalance !== 0 ? "#e11d48" : "#697689"
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            function applyAt(mx) {
+                                var ratio = Math.max(0, Math.min(1, mx / Math.max(1, width)))
+                                var raw = Math.round((ratio * 2 - 1) * 100)
+                                if (Math.abs(raw) <= 5) raw = 0
+                                bridge.set_channel_balance(raw)
+                            }
+                            onPressed: applyAt(mouseX)
+                            onPositionChanged: if (pressed) applyAt(mouseX)
+                            onDoubleClicked: bridge.set_channel_balance(0)
+                        }
+                    }
+
+                    Text { text: "R"; color: "#697689"; font.pixelSize: 11; font.bold: true }
+
+                    Rectangle {
+                        Layout.preferredWidth: 52
+                        Layout.preferredHeight: 26
+                        radius: 13
+                        color: bridge.channelBalance !== 0 ? "#18e11d48" : "#101f2937"
+                        Text {
+                            anchors.centerIn: parent
+                            text: "重置"
+                            color: bridge.channelBalance !== 0 ? "#e11d48" : "#929aa7"
+                            font.pixelSize: 11
+                            font.bold: true
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: bridge.set_channel_balance(0)
+                        }
+                    }
+                }
             }
         }
 
@@ -396,7 +526,35 @@ ScrollView {
         color: selected ? "#13e11d48" : "#0d1f2937"
         border.color: selected ? "#44e11d48" : "#121f2937"
         RowLayout { anchors.fill: parent; anchors.margins: 15; spacing: 10; Rectangle { Layout.preferredWidth: 18; Layout.preferredHeight: 18; radius: 9; color: qualityCard.selected ? "#e11d48" : "transparent"; border.color: qualityCard.selected ? "#e11d48" : "#a1a8b4"; Text { anchors.centerIn: parent; text: qualityCard.selected ? "✓" : ""; color: "white"; font.pixelSize: 10; font.bold: true } } ColumnLayout { Layout.fillWidth: true; spacing: 2; Text { text: qualityCard.label; color: "#374151"; font.pixelSize: 13; font.bold: true } Text { text: qualityCard.detail; color: "#929aa7"; font.pixelSize: 11 } } }
-        MouseArea { anchors.fill: parent; onClicked: bridge.set_audio_quality(qualityCard.qualityKey) }
+        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: bridge.set_audio_quality(qualityCard.qualityKey) }
+    }
+
+    component AudioEffectCard: Rectangle {
+        id: effectCard
+        property string modeKey: "stereo"
+        property string label: "原声双声道"
+        property string detail: ""
+        property bool selected: bridge.audioEffectMode === modeKey
+        Layout.preferredHeight: 62; radius: 12
+        color: selected ? "#13e11d48" : "#0d1f2937"
+        border.color: selected ? "#44e11d48" : "#121f2937"
+        Behavior on color { ColorAnimation { duration: 160 } }
+        Behavior on border.color { ColorAnimation { duration: 160 } }
+        RowLayout {
+            anchors.fill: parent; anchors.margins: 15; spacing: 10
+            Rectangle {
+                Layout.preferredWidth: 18; Layout.preferredHeight: 18; radius: 9
+                color: effectCard.selected ? "#e11d48" : "transparent"
+                border.color: effectCard.selected ? "#e11d48" : "#a1a8b4"
+                Text { anchors.centerIn: parent; text: effectCard.selected ? "✓" : ""; color: "white"; font.pixelSize: 10; font.bold: true }
+            }
+            ColumnLayout {
+                Layout.fillWidth: true; spacing: 2
+                Text { text: effectCard.label; color: "#374151"; font.pixelSize: 13; font.bold: true }
+                Text { Layout.fillWidth: true; text: effectCard.detail; color: "#929aa7"; font.pixelSize: 11; elide: Text.ElideRight }
+            }
+        }
+        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: bridge.set_audio_effect_mode(effectCard.modeKey) }
     }
 
     component SettingToggle: Rectangle {

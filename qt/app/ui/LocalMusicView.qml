@@ -70,7 +70,9 @@ Item {
                 anchors.fill: parent
                 spacing: 0
                 Rectangle {
-                    Layout.fillWidth: true; Layout.preferredHeight: 43; color: "#0d1f2937"
+                    Layout.fillWidth: true; Layout.preferredHeight: 43; radius: 16; color: "#eff1f4"
+                    Rectangle { anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom; height: 16; color: parent.color }
+                    Rectangle { anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom; height: 1; color: "#121f2937" }
                     RowLayout {
                         anchors.fill: parent; anchors.leftMargin: 18; anchors.rightMargin: 18; spacing: 0
                         Head { text: "#"; Layout.preferredWidth: 48; horizontalAlignment: Text.AlignHCenter }
@@ -88,7 +90,9 @@ Item {
                     clip: true
                     model: bridge.localSongsModel
                     reuseItems: true
+                    boundsBehavior: Flickable.StopAtBounds
                     ScrollBar.vertical: AppScrollBar {}
+                    SmoothWheel { flickable: list }
                     delegate: Rectangle {
                         required property int index
                         required property string itemId

@@ -10,6 +10,7 @@ ScrollView {
     clip: true
     contentWidth: availableWidth
     contentHeight: homeColumn.implicitHeight + 10
+    SmoothWheel { flickable: root.contentItem }
 
     function resetScrollPosition() {
         if (root.contentItem)

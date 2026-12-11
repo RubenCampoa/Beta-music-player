@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(BetaMusicPlayerQt VERSION 1.0.9 LANGUAGES CXX)
+project(BetaMusicPlayerQt VERSION 1.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -18,6 +18,8 @@ qt_add_executable(BetaMusicPlayerCpp
     LyricParser.h
     MusicBridge.cpp
     MusicBridge.h
+    SpatialAudioPlayer.cpp
+    SpatialAudioPlayer.h
     WindowsFrame.cpp
     WindowsFrame.h
     WebLoginWindow.cpp
@@ -45,7 +47,7 @@ target_link_libraries(BetaMusicPlayerCpp PRIVATE
     Qt6::Network
 )
 target_compile_definitions(BetaMusicPlayerCpp PRIVATE
-    BETA_APP_VERSION="1.0.9"
+    BETA_APP_VERSION="1.1.0-beta"
 )
 
 file(TO_CMAKE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../netease_server.js" BETA_DEV_SIDECAR_PATH)
@@ -63,6 +65,9 @@ if (WIN32)
         crypt32
         ole32
         oleaut32
+        mfplat
+        mfreadwrite
+        mfuuid
         "${CMAKE_CURRENT_SOURCE_DIR}/../webview2/build/native/x64/WebView2Loader.dll.lib"
     )
 endif()
@@ -77,6 +82,8 @@ qt_add_executable(LyricsTest
     LyricParser.h
     MusicBridge.cpp
     MusicBridge.h
+    SpatialAudioPlayer.cpp
+    SpatialAudioPlayer.h
 )
 target_include_directories(LyricsTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(LyricsTest PRIVATE
@@ -90,7 +97,7 @@ target_link_libraries(LyricsTest PRIVATE
     Qt6::Network
 )
 if (WIN32)
-    target_link_libraries(LyricsTest PRIVATE user32 crypt32)
+    target_link_libraries(LyricsTest PRIVATE user32 crypt32 ole32 mfplat mfreadwrite mfuuid)
 endif()
 add_test(NAME LyricsTest COMMAND LyricsTest)
 add_test(NAME SidecarTest COMMAND BetaMusicPlayerCpp --sidecar-self-test)

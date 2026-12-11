@@ -116,16 +116,18 @@ Item {
             }
         }
 
-        // 主内容垂直流（严格全局几何水平居中、垂直居中）
+        // 主内容垂直流（严格全局几何水平居中，顶部避让关闭按钮）
         Column {
-            anchors.centerIn: parent
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.verticalCenterOffset: 8
             width: parent.width - 40
             spacing: 12
 
-            // 1. 顶部平台切换胶囊
+            // 1. 顶部平台切换胶囊（自适应双平台宽度，不与右上角关闭按钮重叠）
             Rectangle {
                 anchors.horizontalCenter: parent.horizontalCenter
-                width: 310
+                width: platformTabsRow.implicitWidth + 8
                 height: 36
                 radius: 18
                 color: "#24000000"
@@ -133,8 +135,9 @@ Item {
                 border.color: "#28ffffff"
 
                 Row {
+                    id: platformTabsRow
                     anchors.centerIn: parent
-                    spacing: 2
+                    spacing: 4
                     Repeater {
                         model: [
                             { key: "netease", name: "网易云" },
@@ -143,9 +146,9 @@ Item {
                         delegate: Rectangle {
                             required property var modelData
                             readonly property bool selected: bridge.loginPlatform === modelData.key
-                            width: 100
-                            height: 30
-                            radius: 15
+                            width: 104
+                            height: 28
+                            radius: 14
                             color: selected ? root.accent(modelData.key) : "transparent"
                             Behavior on color { ColorAnimation { duration: 180 } }
                             Row {

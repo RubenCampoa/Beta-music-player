@@ -30,14 +30,14 @@ ScrollView {
             }
             Item { Layout.fillWidth: true }
             Rectangle {
-                width: 115; height: 28; radius: 14; color: "#0d1f2937"; border.color: "#141f2937"
-                RowLayout { anchors.centerIn: parent; spacing: 7
+                Layout.preferredWidth: Math.max(118, aboutVerRow.implicitWidth + 24); height: 28; radius: 14; color: "#0d1f2937"; border.color: "#141f2937"
+                RowLayout { id: aboutVerRow; anchors.centerIn: parent; spacing: 7
                     Rectangle {
                         width: 13; height: 13; radius: 7; border.color: "#ff2d55"; border.width: 2; color: "transparent"
                         Rectangle { width: 3; height: 3; radius: 2; color: "#ff2d55"; anchors.centerIn: parent }
                         RotationAnimation on rotation { from: 0; to: 360; duration: 5000; loops: Animation.Infinite; running: root.visible }
                     }
-                    Text { text: "v" + appVersion + " 正式版"; color: "#7d8796"; font.pixelSize: 11; font.weight: Font.DemiBold }
+                    Text { text: "v" + appVersion + (appVersion.toLowerCase().indexOf("beta") >= 0 ? " 测试版" : " 正式版"); color: "#7d8796"; font.pixelSize: 11; font.weight: Font.DemiBold }
                 }
             }
         }

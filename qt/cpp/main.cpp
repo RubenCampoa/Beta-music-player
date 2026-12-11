@@ -270,11 +270,19 @@ int main(int argc, char *argv[])
     QAction *previousAction = trayMenu.addAction(QStringLiteral("上一首"));
     QAction *nextAction = trayMenu.addAction(QStringLiteral("下一首"));
     trayMenu.addSeparator();
+    QAction *desktopLyricAction = trayMenu.addAction(QStringLiteral("显示 / 隐藏桌面歌词"));
+    QAction *unlockDesktopLyricAction = trayMenu.addAction(QStringLiteral("解锁桌面歌词"));
+    trayMenu.addSeparator();
     QAction *quitAction = trayMenu.addAction(QStringLiteral("退出 Beta Music Player"));
     QObject::connect(showAction, &QAction::triggered, window, [window] { window->show(); window->raise(); window->requestActivate(); });
     QObject::connect(playAction, &QAction::triggered, &bridge, &MusicBridge::toggle_play);
     QObject::connect(previousAction, &QAction::triggered, &bridge, &MusicBridge::prev);
     QObject::connect(nextAction, &QAction::triggered, &bridge, &MusicBridge::next);
+    QObject::connect(desktopLyricAction, &QAction::triggered, &bridge, &MusicBridge::toggle_desktop_lyric);
+    QObject::connect(unlockDesktopLyricAction, &QAction::triggered, &bridge, [&bridge] {
+        bridge.set_desktop_lyric_locked(false);
+        bridge.show_toast(QStringLiteral("桌面歌词已解锁，可自由拖动"));
+    });
     QObject::connect(quitAction, &QAction::triggered, &app, [&] { lifecycle.quitting = true; app.quit(); });
     QObject::connect(&tray, &QSystemTrayIcon::activated, window, [window](QSystemTrayIcon::ActivationReason reason) {
         if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick) {

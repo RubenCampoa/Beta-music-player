@@ -149,6 +149,14 @@ Rectangle {
             spacing: 5
 
             Item { Layout.fillWidth: true }
+            IconButton {
+                iconName: "headphones"
+                tip: "音效：" + (bridge.audioEffectMode === "surround8d" ? "8D 动态环绕"
+                               : bridge.audioEffectMode === "surround" ? "3D 环绕音"
+                               : bridge.audioEffectMode === "wide" ? "宽广双声道" : "原声双声道") + "（点击切换）"
+                foreground: bridge.audioEffectMode !== "stereo" || bridge.channelBalance !== 0 ? "#e11d48" : "#667386"
+                onClicked: bridge.cycle_audio_effect_mode()
+            }
             IconButton { iconName: "list-music"; tip: "播放队列"; onClicked: bridge.toggle_queue_drawer() }
             IconButton { iconName: "monitor"; tip: "桌面歌词"; foreground: bridge.desktopLyricActive ? "#e11d48" : "#667386"; onClicked: bridge.toggle_desktop_lyric() }
             // 与原版一致：进入沉浸歌词由左侧封面/歌曲信息触发；

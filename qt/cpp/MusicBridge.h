@@ -21,6 +21,7 @@
 #include <functional>
 
 #include "JsonListModel.h"
+#include "SpatialAudioPlayer.h"
 
 class QWindow;
 class QNetworkReply;
@@ -94,6 +95,8 @@ class MusicBridge final : public QObject
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(QString lastError READ lastError NOTIFY lastErrorChanged)
     Q_PROPERTY(bool muted READ muted NOTIFY mutedChanged)
+    Q_PROPERTY(QString audioEffectMode READ audioEffectMode NOTIFY audioEffectChanged)
+    Q_PROPERTY(int channelBalance READ channelBalance NOTIFY audioEffectChanged)
 
 public:
     explicit MusicBridge(QObject *parent = nullptr);
@@ -175,6 +178,11 @@ public:
     Q_INVOKABLE void set_setting(const QString &key, bool value);
     Q_INVOKABLE void set_setting_value(const QString &key, const QVariant &value);
     Q_INVOKABLE void set_audio_quality(const QString &quality);
+    Q_INVOKABLE void set_audio_effect_mode(const QString &mode);
+    Q_INVOKABLE void cycle_audio_effect_mode();
+    Q_INVOKABLE void set_channel_balance(int balance);
+    QString audioEffectMode() const;
+    int channelBalance() const;
     Q_INVOKABLE void set_lyric_offset(int milliseconds);
     Q_INVOKABLE void set_qq_cookie(const QString &cookie);
     Q_INVOKABLE void toggle_queue_drawer();
@@ -184,6 +192,7 @@ public:
     Q_INVOKABLE void login_via_web(const QString &platform);
     Q_INVOKABLE void complete_web_login(const QString &platform, const QString &cookie);
     Q_INVOKABLE void open_user_playlist(int index);
+    Q_INVOKABLE void refresh_user_playlists();
     Q_INVOKABLE void open_home_playlist(int index);
     Q_INVOKABLE void open_daily_playlist();
     Q_INVOKABLE void logout(const QString &platform);
@@ -244,6 +253,7 @@ signals:
     void busyChanged();
     void lastErrorChanged();
     void mutedChanged(bool muted);
+    void audioEffectChanged();
 
 private:
     void checkForUpdates(bool silent);
@@ -264,9 +274,9 @@ private:
     QString playCacheKey(const QJsonObject &song) const;
     void invalidatePlayUrlCache();
     void requestQqPlayUrl(const QJsonObject &song, bool autoplay, quint64 serial, int qualityIndex = 0);
-    void requestQqCreatedPlaylists(const QString &uin);
-    void requestQqLikedPlaylist(const QString &uin, const QJsonArray &createdPlaylists);
-    void requestQqCollectedPlaylists(const QString &uin, const QJsonArray &createdPlaylists);
+    void requestQqCreatedPlaylists(const QString &uin, bool silent = false);
+    void requestQqLikedPlaylist(const QString &uin, const QJsonArray &createdPlaylists, bool silent = false);
+    void requestQqCollectedPlaylists(const QString &uin, const QJsonArray &createdPlaylists, bool silent = false);
     void requestPlayLevel(const QJsonObject &song, const QStringList &levels,
                           int levelIndex, bool autoplay, quint64 serial);
     void requestLoginQrKey();
@@ -278,8 +288,8 @@ private:
     void requestQqLoginQr();
     void requestQqAccount();
     void requestQqVipInfo();
-    void requestQqUserPlaylists(const QString &uin);
-    void requestUserPlaylists(const QString &userId);
+    void requestQqUserPlaylists(const QString &uin, bool silent = false);
+    void requestUserPlaylists(const QString &userId, bool silent = false);
     void requestPlaylistDetail(const QJsonObject &playlist);
     void requestQqPlaylistDetail(const QJsonObject &playlist);
     QString playlistCacheKey(const QJsonObject &playlist) const;
@@ -326,9 +336,8 @@ private:
     QPointer<QWindow> m_window;
     QPointer<QWindow> m_desktopLyricWindow;
     SidecarNetworkAccessManager m_network;
-    QMediaPlayer m_player;
+    SpatialAudioPlayer m_player;
     QMediaPlayer m_metaReader;
-    QAudioOutput m_audio;
     QProcess m_localApi;
     QJsonArray m_songs;
     QJsonArray m_queue;
@@ -382,6 +391,7 @@ private:
     quint64 m_lyricRequestSerial = 0;
     quint64 m_playlistRequestSerial = 0;
     quint64 m_contentRequestSerial = 0;
+    quint64 m_paletteRequestSerial = 0;
     QString m_activePlaylistKey;
     quint16 m_neteasePort = 0;
     quint16 m_qqPort = 0;

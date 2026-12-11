@@ -53,9 +53,9 @@ Rectangle {
 
                 PlaylistItem {
                     visible: sidebar.syncedPlaylists.count === 0
-                    text: bridge.account.nickname ? "暂无同步歌单" : "点击登录同步歌单"
+                    text: bridge.account.nickname ? "暂无同步歌单（点击刷新）" : "点击登录同步歌单"
                     muted: true
-                    onClicked: bridge.toggle_login_modal()
+                    onClicked: bridge.account.nickname ? bridge.refresh_user_playlists() : bridge.toggle_login_modal()
                 }
                 Repeater {
                     model: sidebar.syncedPlaylists
@@ -79,7 +79,7 @@ Rectangle {
         RowLayout {
             Layout.fillWidth: true; Layout.leftMargin: 11; spacing: 8
             Text { text: "Beta Music Player"; color: "#929aa7"; font.pixelSize: 10; Layout.fillWidth: true }
-            Rectangle { Layout.preferredWidth: 62; Layout.preferredHeight: 18; radius: 5; color: "#ffffff"; border.color: "#101f2937"; Text { anchors.centerIn: parent; text: "v" + appVersion; color: "#8d97a6"; font.pixelSize: 8 } }
+            Rectangle { Layout.preferredWidth: Math.max(62, sideVerText.implicitWidth + 14); Layout.preferredHeight: 18; radius: 5; color: "#ffffff"; border.color: "#101f2937"; Text { id: sideVerText; anchors.centerIn: parent; text: "v" + appVersion; color: "#8d97a6"; font.pixelSize: 8 } }
         }
         Item { Layout.preferredHeight: 3 }
     }

@@ -71,6 +71,7 @@ Item {
         flickDeceleration: 5200
         headerPositioning: ListView.InlineHeader
         ScrollBar.vertical: AppScrollBar {}
+        SmoothWheel { flickable: list }
 
         header: Item {
             width: list.width

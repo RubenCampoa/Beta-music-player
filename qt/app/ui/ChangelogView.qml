@@ -9,18 +9,43 @@ ScrollView {
     clip: true; contentWidth: availableWidth; contentHeight: changelogColumn.y + changelogColumn.implicitHeight + 48; bottomPadding: 0
     onVisibleChanged: if (visible) contentY = 0
     ScrollBar.vertical: AppScrollBar {}
+    SmoothWheel { flickable: root.contentItem }
     ColumnLayout {
         id: changelogColumn
         anchors.horizontalCenter: parent.horizontalCenter
         width: Math.min(root.availableWidth - 56, 1100)
         y: 28
         spacing: 24
-        RowLayout { Layout.fillWidth: true; Layout.preferredHeight: 72; spacing: 12; AppIcon { name: "history"; color: "#ff2d55"; width: 32; height: 32 } ColumnLayout { spacing: 3; Text { text: "更新日志"; color: "#18202d"; font.pixelSize: 30; font.weight: Font.ExtraBold } Text { text: "查看 Beta Music Player 版本演进与新功能记录"; color: "#929aa7"; font.pixelSize: 13 } } Item { Layout.fillWidth: true } Rectangle { width: 126; height: 28; radius: 14; color: "#15ff2d55"; border.color: "#40ff2d55"; RowLayout { anchors.centerIn: parent; spacing: 6; AppIcon { name: "disc"; color: "#ff2d55"; width: 13; height: 13 } Text { text: "当前版本 v" + appVersion; color: "#ff2d55"; font.pixelSize: 10; font.bold: true } } } }
+        RowLayout {
+            Layout.fillWidth: true; Layout.preferredHeight: 72; spacing: 12
+            AppIcon { name: "history"; color: "#ff2d55"; width: 32; height: 32 }
+            ColumnLayout { spacing: 3; Text { text: "更新日志"; color: "#18202d"; font.pixelSize: 30; font.weight: Font.ExtraBold } Text { text: "查看 Beta Music Player 版本演进与新功能记录"; color: "#929aa7"; font.pixelSize: 13 } }
+            Item { Layout.fillWidth: true }
+            Rectangle {
+                Layout.preferredWidth: Math.max(140, versionPillRow.implicitWidth + 24); height: 28; radius: 14; color: "#15ff2d55"; border.color: "#40ff2d55"
+                RowLayout { id: versionPillRow; anchors.centerIn: parent; spacing: 6; AppIcon { name: "disc"; color: "#ff2d55"; width: 13; height: 13 } Text { text: "当前版本 v" + appVersion; color: "#ff2d55"; font.pixelSize: 10; font.bold: true } }
+            }
+        }
         Rectangle { Layout.fillWidth: true; height: 1; color: "#141f2937"; Layout.topMargin: -34 }
 
         VersionCard {
             Layout.topMargin: -15
-            latest: true; version: "v1.0.9"; date: "2026-08-21"
+            latest: true; version: "v1.1.0-beta"; date: "2026-12-11"
+            warningNotice: "当前为 v1.1.0-beta 测试版，新增独立线程环绕音/双声道 DSP 引擎与全新动态桌面歌词，如遇播放或界面细节问题欢迎随时反馈。"
+            summary: "全新动态桌面歌词、实时环绕音/双声道引擎与 QQ 音乐体验深度修复"
+            items: [
+                "【环绕音与双声道播放】新增基于 Windows Media Foundation 与独立高优先级音频线程（TimeCritical）的实时立体声 DSP 引擎（SpatialAudioPlayer），支持播放中零中断切换「原声双声道 / 宽广双声道 / 3D 环绕音 / 8D 动态环绕」4 种模式与左右声道平衡滑块，并彻底消除切页音频卡顿。",
+                "【重构桌面悬浮歌词】全新现代无框纯悬浮设计（悬停淡入封面随色毛玻璃胶囊与控制栏，支持一键切换常驻胶囊）；接入 60fps 逐字卡拉 OK 扫光与波浪微抬动画、双缓冲弹性切行过渡、前奏三点倒计时、5 套主题色（含封面随色）及托盘菜单快捷解锁。",
+                "【流体背景真实封面取色】重写封面主色调提取算法（3D 色块直方图 + 饱和度加权聚类），优先秒读本地缓存并防快速切歌串色；优化着色器暗底联动与 1400ms InOutCubic 平滑切歌过渡。",
+                "【默认歌词延时补偿】全屏逐字歌词、前奏倒计时与桌面歌词统一加入默认 +250ms 提前补偿，大幅降低默认歌词延后感，单曲微调滑块仍以 0ms 为基准自由调整。",
+                "【QQ 音乐歌单与首页修复】补全 QQ 侧车 /user/getUserLikedSongs 与 /getSongListDetail 的 Cookie 透传、修复收藏歌单 cdlist 解析与 c6.y.qq.com 加速，启动后自动静默同步「我喜欢」及歌单；修复「我喜欢」封面被默认粉心占位图覆盖的问题。",
+                "【QQ 首页推荐与切页恢复】QQ 首页「今日为你精选」改为拉取官方新歌精选（/getNewSongs），解决此前回退搜索导致满屏同名翻唱的问题；切回「现在就听」自动恢复首页推荐，不再残留已打开歌单。",
+                "【界面与交互打磨】修复搜索页按钮未靠右对齐、表头双层半透明灰条重叠、搜索框中文输入法打字占位符重叠及登录弹窗顶部胶囊错位；全应用统一接入平滑惯性滚轮滚动。"
+            ]
+        }
+
+        VersionCard {
+            latest: false; version: "v1.0.9"; date: "2026-08-21"
             summary: "Qt 原生版正式发布与双平台稳定性升级"
             items: [
                 "【Qt 原生版】完成 Qt 6 / QML / C++ 迁移，删除 Electron/React 运行时，构建与发布全面统一。",

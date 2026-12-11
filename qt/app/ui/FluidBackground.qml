@@ -16,10 +16,10 @@ Item {
     property color colorC: colors.length > 2 ? colors[2] : "#eea353"
     property color colorD: colors.length > 3 ? colors[3] : "#4cb2a3"
 
-    Behavior on colorA { ColorAnimation { duration: 1200 } }
-    Behavior on colorB { ColorAnimation { duration: 1200 } }
-    Behavior on colorC { ColorAnimation { duration: 1200 } }
-    Behavior on colorD { ColorAnimation { duration: 1200 } }
+    Behavior on colorA { ColorAnimation { duration: 1400; easing.type: Easing.InOutCubic } }
+    Behavior on colorB { ColorAnimation { duration: 1400; easing.type: Easing.InOutCubic } }
+    Behavior on colorC { ColorAnimation { duration: 1400; easing.type: Easing.InOutCubic } }
+    Behavior on colorD { ColorAnimation { duration: 1400; easing.type: Easing.InOutCubic } }
 
     Rectangle { anchors.fill: parent; color: "#05070f" }
 

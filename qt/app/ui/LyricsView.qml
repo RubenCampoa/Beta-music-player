@@ -200,8 +200,8 @@ Item {
         return wordStart * 1000
     }
 
-    // --- 平台固有延迟补偿与有效偏移 ---
-    readonly property int platformOffsetMs: 0
+    // --- 平台固有延迟补偿与有效偏移（默认 +250ms 提前补偿，消除默认歌词延后感）---
+    readonly property int platformOffsetMs: 250
     readonly property int effectiveLyricOffsetMs: root.lyricOffsetMs + platformOffsetMs
 
     // --- 前奏倒计时 3 点动效 ---
@@ -218,10 +218,10 @@ Item {
     }
 
     readonly property real firstLyricTime: root.getFirstLyricTime()
-    readonly property real currentPlaybackSec: bridge.positionMs / 1000.0
+    readonly property real currentPlaybackSec: (bridge.positionMs + root.effectiveLyricOffsetMs) / 1000.0
     // 参考实现中三点倒计时只锚定真实开唱时间，不受歌词行是否已提前激活影响。
     readonly property bool showPreChorusDots: root.firstLyricTime > 0.8
-                                          && root.currentPlaybackSec < (root.firstLyricTime + (root.effectiveLyricOffsetMs / 1000.0) + 0.2)
+                                          && root.currentPlaybackSec < (root.firstLyricTime + 0.2)
 
     readonly property real leadTime: Math.min(0.9, root.firstLyricTime * 0.4)
     readonly property real endTime: Math.max(0, root.firstLyricTime - leadTime)

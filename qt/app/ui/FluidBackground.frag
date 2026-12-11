@@ -81,12 +81,13 @@ void main() {
               * (1.0 - smoothstep(0.72, 1.08, field));
 
     float centerDistance = distance(uv, vec2(0.5, 0.43));
-    float centerGlow = 1.0 - smoothstep(0.06, 0.72, centerDistance);
-    vec3 base = mix(vec3(0.012, 0.020, 0.048),
-                    vec3(0.070, 0.105, 0.190), centerGlow * 0.72);
-    vec3 liquid = clamp(tint * (0.82 + denseBody * 0.20)
+    float centerGlow = 1.0 - smoothstep(0.06, 0.76, centerDistance);
+    vec3 avgPalette = (cA.rgb + cB.rgb + cC.rgb + cD.rgb) * 0.25;
+    vec3 base = mix(avgPalette * 0.11 + vec3(0.010, 0.012, 0.018),
+                    avgPalette * 0.30 + vec3(0.015, 0.018, 0.025), centerGlow * 0.78);
+    vec3 liquid = clamp(tint * (0.86 + denseBody * 0.22)
                         + vec3(1.0) * rim * 0.10, 0.0, 1.0);
-    float liquidAlpha = softBody * 0.58 + denseBody * 0.14;
+    float liquidAlpha = softBody * 0.72 + denseBody * 0.18;
 
     // Screen blend retains the original dark atmosphere while making the
     // connected metaball body and its necks clearly readable.

@@ -15,7 +15,7 @@ Item {
             if (!list)
                 return
             list.cancelFlick()
-            wheelSnap.stop()
+            smoothWheel.stop()
             list.contentY = list.originY
         })
     }
@@ -49,12 +49,17 @@ Item {
                 ColumnLayout {
                     Layout.fillWidth: true; spacing: 4
                     RowLayout { spacing: 7; AppIcon { name: "search"; color: root.accent(); width: 17; height: 17 } Text { text: root.platformName(bridge.platform) + "全网搜索"; color: root.accent(); font.pixelSize: 11; font.bold: true; font.letterSpacing: 1.1 } }
-                    RowLayout { spacing: 7; Text { text: "搜索结果："; color: "#253044"; font.pixelSize: 23; font.bold: true } Text { text: "“" + (bridge.searchQuery || "未输入关键词") + "”"; color: root.accent(); font.pixelSize: 23; font.bold: true; elide: Text.ElideRight; Layout.maximumWidth: 300 } }
+                    RowLayout {
+                        Layout.fillWidth: true; spacing: 7
+                        Text { text: "搜索结果："; color: "#253044"; font.pixelSize: 23; font.bold: true }
+                        Text { text: "“" + (bridge.searchQuery || "未输入关键词") + "”"; color: root.accent(); font.pixelSize: 23; font.bold: true; elide: Text.ElideRight; Layout.fillWidth: true }
+                    }
                     Text { text: "共找到 " + root.songs.count + " 首相关单曲"; color: "#929aa7"; font.pixelSize: 11 }
                 }
                 RowLayout {
                     spacing: 12
-                    Layout.alignment: Qt.AlignVCenter
+                    Layout.fillWidth: false
+                    Layout.alignment: Qt.AlignVCenter | Qt.AlignRight
 
                     // 1. 统一分段胶囊容器 (Unified Segmented Capsule)
                     Rectangle {
@@ -142,8 +147,9 @@ Item {
             ColumnLayout {
                 anchors.fill: parent; spacing: 0
                 Rectangle {
-                    Layout.fillWidth: true; Layout.preferredHeight: 43; radius: 17; color: "#0d1f2937"
-                    Rectangle { anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom; height: 17; color: parent.color }
+                    Layout.fillWidth: true; Layout.preferredHeight: 43; radius: 16; color: "#eff1f4"
+                    Rectangle { anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom; height: 16; color: parent.color }
+                    Rectangle { anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom; height: 1; color: "#121f2937" }
                     RowLayout { anchors.fill: parent; anchors.leftMargin: 18; anchors.rightMargin: 18; spacing: 0
                         Header { text: "#"; Layout.preferredWidth: 48; horizontalAlignment: Text.AlignHCenter }
                         Header { text: "标题"; Layout.fillWidth: true }
@@ -164,58 +170,9 @@ Item {
                     interactive: true
                     boundsBehavior: Flickable.StopAtBounds
                     flickableDirection: Flickable.VerticalFlick
-                    pressDelay: 90
-                    snapMode: ListView.SnapToItem
+                    pressDelay: 60
                     ScrollBar.vertical: AppScrollBar {}
-                    readonly property real rowHeight: 62
-
-                    function scrollByWheel(delta) {
-                        wheelSnap.stop()
-                        var minY = originY
-                        var maxY = Math.max(minY, originY + contentHeight - height)
-                        contentY = Math.max(minY, Math.min(maxY, contentY - delta))
-                        wheelSnapDelay.restart()
-                    }
-
-                    function snapToNearestRow() {
-                        var minY = originY
-                        var maxY = Math.max(minY, originY + contentHeight - height)
-                        var row = Math.round((contentY - originY) / rowHeight)
-                        var targetY = Math.max(minY, Math.min(maxY, originY + row * rowHeight))
-                        if (Math.abs(targetY - contentY) < 0.5) {
-                            contentY = targetY
-                            return
-                        }
-                        wheelSnap.from = contentY
-                        wheelSnap.to = targetY
-                        wheelSnap.restart()
-                    }
-
-                    Timer {
-                        id: wheelSnapDelay
-                        interval: 120
-                        repeat: false
-                        onTriggered: list.snapToNearestRow()
-                    }
-
-                    NumberAnimation {
-                        id: wheelSnap
-                        target: list
-                        property: "contentY"
-                        duration: 140
-                        easing.type: Easing.OutCubic
-                    }
-
-                    WheelHandler {
-                        target: null
-                        onWheel: function(event) {
-                            var delta = event.pixelDelta.y
-                            if (delta === 0)
-                                delta = event.angleDelta.y / 2
-                            list.scrollByWheel(delta)
-                            event.accepted = true
-                        }
-                    }
+                    SmoothWheel { id: smoothWheel; flickable: list }
                     delegate: Rectangle {
                         id: songRow
                         required property int index

@@ -87,7 +87,8 @@ Rectangle {
         Text {
             anchors.left: parent.left; anchors.leftMargin: 34; anchors.verticalCenter: parent.verticalCenter
             text: "搜索歌曲、歌手或专辑 (按回车搜索)..."
-            color: "#a1a8b4"; font.pixelSize: 12; visible: searchInput.text.length === 0
+            color: "#a1a8b4"; font.pixelSize: 12
+            visible: searchInput.text.length === 0 && !searchInput.inputMethodComposing && searchInput.displayText.length === 0
         }
 
         // 搜索历史下拉（对齐原版 TitleBar 的 search-history popover）
