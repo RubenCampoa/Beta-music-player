@@ -53,9 +53,9 @@ Push-Location $runtimeWork
 try {
     Write-Host "[sidecar] Installing lean backend dependencies..."
     if (Test-Path -LiteralPath (Join-Path $runtimeWork 'package-lock.json')) {
-        & npm.cmd ci --omit=dev --no-audit --no-fund --ignore-scripts
+        & npm.cmd ci --omit=dev --no-audit --no-fund --ignore-scripts --prefer-offline
     } else {
-        & npm.cmd install --omit=dev --no-audit --no-fund --ignore-scripts
+        & npm.cmd install --omit=dev --no-audit --no-fund --ignore-scripts --prefer-offline
     }
     if ($LASTEXITCODE -ne 0) { throw 'Production sidecar dependency install failed.' }
     & node.exe (Join-Path $runtimeWork 'scripts\patch-ncm-lyric.js')
@@ -133,7 +133,10 @@ try {
 }
 
 $cmakeText = Get-Content -LiteralPath (Join-Path $qtDir 'cpp\CMakeLists.txt') -Raw
-$versionMatch = [regex]::Match($cmakeText, 'project\(BetaMusicPlayerQt VERSION ([0-9.]+)')
+$versionMatch = [regex]::Match($cmakeText, 'BETA_APP_VERSION="([^"]+)"')
+if (-not $versionMatch.Success) {
+    $versionMatch = [regex]::Match($cmakeText, 'project\(BetaMusicPlayerQt VERSION ([0-9.]+)')
+}
 if (-not $versionMatch.Success) { throw 'Unable to read application version from CMakeLists.txt.' }
 $version = $versionMatch.Groups[1].Value
 
