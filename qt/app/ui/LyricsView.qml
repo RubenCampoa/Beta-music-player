@@ -71,6 +71,8 @@ Item {
     property bool activeView: true
     property var lastHeights: []
     property int stabilizePasses: 0
+    property int lyricRevision: 0
+    property real firstLineTopY: viewport.height * 0.5
 
     function lineCount() {
         if (!root.lyricLines) return 0
@@ -107,7 +109,10 @@ Item {
     }
 
     // 供外部（全屏歌词打开时）显式触发瞬时重排，避免隐藏期间漏排导致的错位。
-    function refreshLayout() { root.scheduleRelayout(false) }
+    function refreshLayout() {
+        root.updateFocusIndex(bridge.positionMs)
+        root.scheduleRelayout(false)
+    }
 
     function retryRelayout() {
         if (root.relayoutAttempts < 200) {
@@ -160,6 +165,7 @@ Item {
             item.targetBlur = isPrelude && i === 0 ? 0 : root.blurPx(dist)
             item.targetOpacity = root.lineOpacity(dist, isPrelude)
         }
+        root.firstLineTopY = tops[0]
         root.layoutReady = true
         root.lastHeights = heights
         // The next tween frame is already a stabilisation pass. Only perform
@@ -205,23 +211,25 @@ Item {
     readonly property int effectiveLyricOffsetMs: root.lyricOffsetMs + platformOffsetMs
 
     // --- 前奏倒计时 3 点动效 ---
-    function getFirstLyricTime() {
+    function getFirstLyricTime(revision) {
+        void revision
         if (!root.lyricLines) return 0
         var count = root.lineCount()
         if (!count || count <= 0) return 0
-        for (var i = 0; i < count; ++i) {
-            var item = root.lyricLines.get ? root.lyricLines.get(i) : root.lyricLines[i]
-            var t = Number(item && item.time !== undefined ? item.time : (item && item.item && item.item.time !== undefined ? item.item.time : 0))
-            if (t > 0) return t
-        }
-        return 0
+        // 仅检查首行时间戳：若首行本身在 0s 附近开唱，说明没有前奏，
+        // 绝不能跳过首行去取第二行的时间，否则前奏三点会在首行激活时叠在文字上。
+        var first = root.lyricLines.get ? root.lyricLines.get(0) : root.lyricLines[0]
+        var t = Number(first && first.time !== undefined ? first.time : (first && first.item && first.item.time !== undefined ? first.item.time : 0))
+        return (isFinite(t) && t > 0.1) ? t : 0
     }
 
-    readonly property real firstLyricTime: root.getFirstLyricTime()
+    readonly property real firstLyricTime: root.getFirstLyricTime(root.lyricRevision)
     readonly property real currentPlaybackSec: (bridge.positionMs + root.effectiveLyricOffsetMs) / 1000.0
-    // 参考实现中三点倒计时只锚定真实开唱时间，不受歌词行是否已提前激活影响。
-    readonly property bool showPreChorusDots: root.firstLyricTime > 0.8
-                                          && root.currentPlaybackSec < (root.firstLyricTime + 0.2)
+    // 前奏三点仅在布局就绪、尚无激活歌词行且存在明显前奏时显示，防止与首行歌词重叠。
+    readonly property bool showPreChorusDots: root.layoutReady
+                                          && root.activeIndex < 0
+                                          && root.firstLyricTime > 0.8
+                                          && root.currentPlaybackSec < (root.firstLyricTime - 0.05)
 
     readonly property real leadTime: Math.min(0.9, root.firstLyricTime * 0.4)
     readonly property real endTime: Math.max(0, root.firstLyricTime - leadTime)
@@ -237,11 +245,15 @@ Item {
     property real karaokeClockMs: bridge.positionMs + effectiveLyricOffsetMs
 
     onActiveIndexChanged: root.updateFocusIndex(bridge.positionMs)
-    onLyricLinesChanged: if (root.activeView) {
+    onLyricLinesChanged: {
+        root.lyricRevision += 1
         root.focusIndex = -1
         root.previousActiveIndex = -1
-        root.updateFocusIndex(bridge.positionMs)
-        root.scheduleRelayout(false)
+        root.layoutReady = false
+        if (root.activeView) {
+            root.updateFocusIndex(bridge.positionMs)
+            root.scheduleRelayout(false)
+        }
     }
     // Mode/layout changes keep the previous positions alive until the next
     // layout pass, avoiding a blank frame during an otherwise instant switch.
@@ -266,9 +278,11 @@ Item {
     Connections {
         target: root.lyricLines
         function onModelReset() {
-            if (!root.activeView) return
+            root.lyricRevision += 1
             root.focusIndex = -1
             root.previousActiveIndex = -1
+            root.layoutReady = false
+            if (!root.activeView) return
             root.updateFocusIndex(bridge.positionMs)
             root.scheduleRelayout(false)
         }
@@ -364,9 +378,17 @@ Item {
                                                          && lineCenterY < viewport.height + height
 
                     width: viewport.width
-                    height: Math.ceil(plainLine.implicitHeight
+                    height: Math.ceil(Math.max(plainLine.implicitHeight, lineItem.hasWords ? karaokeFlow.height : 0)
                         + (translationText.visible ? translationText.implicitHeight + lyricColumn.spacing : 0)
                         + 8)
+                    onHeightChanged: {
+                        if (!root.layoutReady || !root.activeView || root.modeTransitioning || !lineItem.nearViewport)
+                            return
+                        var prev = Number(root.lastHeights && root.lastHeights[lineIndex] !== undefined
+                                          ? root.lastHeights[lineIndex] : height)
+                        if (Math.abs(height - prev) > 1.5)
+                            root.scheduleRelayout(root.animateLayout, true)
+                    }
                     y: targetY
                     scale: targetScale
                     opacity: root.layoutReady ? (opacityValue * hoverBoost * edgeFade) : 0
@@ -640,8 +662,15 @@ Item {
                     id: lineMouse
                     anchors.fill: parent
                     hoverEnabled: true
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: bridge.seek(Math.round((lineItem.lineData.time || 0) * 1000))
+                    onClicked: function(mouse) {
+                        if (mouse.button === Qt.RightButton) {
+                            bridge.sync_lyric_line_to_now(lineItem.lineIndex)
+                        } else {
+                            bridge.seek(Math.round((lineItem.lineData.time || 0) * 1000))
+                        }
+                    }
                 }
             }
         }
@@ -649,7 +678,8 @@ Item {
         Row {
             id: countdownRow
             x: 16 + ((viewport.width - implicitWidth) / 2 - 16) * root.modeProgress
-            y: lineRepeater.count > 0 && lineRepeater.itemAt(0) ? Math.max(12, lineRepeater.itemAt(0).y - 28) : Math.max(12, viewport.height * 0.5 - 44)
+            // 直接跟随 relayout() 计算好的首行精确 top Y，避免 Repeater.itemAt(0) 非响应式绑定回退到视口中线导致重叠。
+            y: Math.max(12, root.firstLineTopY - 30)
             spacing: 11
             visible: root.showPreChorusDots || opacity > 0.001
             opacity: root.showPreChorusDots ? 1 : 0

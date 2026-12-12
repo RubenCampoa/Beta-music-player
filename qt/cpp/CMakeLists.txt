@@ -102,3 +102,33 @@ endif()
 add_test(NAME LyricsTest COMMAND LyricsTest)
 add_test(NAME SidecarTest COMMAND BetaMusicPlayerCpp --sidecar-self-test)
 set_tests_properties(SidecarTest PROPERTIES TIMEOUT 20)
+
+# 独立图形化安装向导（与主程序视觉语言一致的 Qt Quick 安装程序）。
+qt_add_executable(BetaMusicInstaller
+    installer_main.cpp
+    InstallerBridge.cpp
+    InstallerBridge.h
+    WindowsFrame.cpp
+    WindowsFrame.h
+)
+if (WIN32)
+    target_sources(BetaMusicInstaller PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/version.rc)
+endif()
+target_link_libraries(BetaMusicInstaller PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Widgets
+    Qt6::Qml
+    Qt6::Quick
+    Qt6::QuickControls2
+)
+file(TO_CMAKE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../installer_ui/InstallerMain.qml" BETA_DEV_INSTALLER_QML_PATH)
+target_compile_definitions(BetaMusicInstaller PRIVATE
+    BETA_APP_VERSION="1.1.0-beta"
+    BETA_DEV_APP_ICON_PATH="${BETA_DEV_APP_ICON_PATH}"
+    BETA_DEV_INSTALLER_QML_PATH="${BETA_DEV_INSTALLER_QML_PATH}"
+)
+if (WIN32)
+    set_target_properties(BetaMusicInstaller PROPERTIES WIN32_EXECUTABLE TRUE)
+    target_link_libraries(BetaMusicInstaller PRIVATE dwmapi user32)
+endif()

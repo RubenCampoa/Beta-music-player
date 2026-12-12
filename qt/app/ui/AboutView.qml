@@ -51,19 +51,24 @@ ScrollView {
                 anchors.leftMargin: 24; anchors.rightMargin: 24; anchors.bottomMargin: 24
                 height: 98
                 RowLayout { anchors.fill: parent; anchors.margins: 20; spacing: 16
-                    Rectangle {
-                        width: 58; height: 58; radius: 29
-                        gradient: Gradient { GradientStop { position: 0; color: "#8b5cf6" } GradientStop { position: 0.52; color: "#c026d3" } GradientStop { position: 1; color: "#ff2d55" } }
-                        Text { anchors.centerIn: parent; text: "R"; color: "#18202d"; font.pixelSize: 22; font.bold: true }
+                    RoundedImage {
+                        Layout.preferredWidth: 58
+                        Layout.preferredHeight: 58
+                        Layout.alignment: Qt.AlignVCenter
+                        radius: 29
+                        preferredSourceSize: 160
+                        source: Qt.resolvedUrl("developer-avatar.jpg")
+                        fallbackColor: "#e2e8f0"
                     }
                     ColumnLayout { Layout.fillWidth: true; spacing: 5
-                        RowLayout { spacing: 8
+                        RowLayout { Layout.fillWidth: true; spacing: 8
                             Text { text: "RubenCampoa"; color: "#253044"; font.pixelSize: 19; font.bold: true }
-                            Rectangle { width: 65; height: 22; radius: 11; color: "#15ff2d55"; border.color: "#40ff2d55"; Text { anchors.centerIn: parent; text: "项目作者"; color: "#ff2d55"; font.pixelSize: 10; font.bold: true } }
+                            Rectangle { Layout.preferredWidth: 65; Layout.preferredHeight: 22; radius: 11; color: "#15ff2d55"; border.color: "#40ff2d55"; Text { anchors.centerIn: parent; text: "项目作者"; color: "#ff2d55"; font.pixelSize: 10; font.bold: true } }
+                            Item { Layout.fillWidth: true }
                         }
-                        Text { text: "喜欢 vibe coding，有创意的高中生 AI 开发者。"; color: "#7d8796"; font.pixelSize: 11 }
+                        Text { Layout.fillWidth: true; text: "喜欢 vibe coding，有创意的高中生 AI 开发者。"; color: "#7d8796"; font.pixelSize: 11; elide: Text.ElideRight }
                     }
-                    ActionButton { text: "♧  访问 GitHub 主页  ↗"; width: 170; onClicked: Qt.openUrlExternally("https://github.com/RubenCampoa") }
+                    ActionButton { text: "♧  访问 GitHub 主页  ↗"; Layout.preferredWidth: 170; Layout.alignment: Qt.AlignRight | Qt.AlignVCenter; onClicked: Qt.openUrlExternally("https://github.com/RubenCampoa") }
                 }
             }
         }
@@ -74,12 +79,12 @@ ScrollView {
                 anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
                 anchors.leftMargin: 24; anchors.rightMargin: 24; anchors.bottomMargin: 24
                 height: 86
-                RowLayout { anchors.fill: parent; anchors.margins: 20
+                RowLayout { anchors.fill: parent; anchors.margins: 20; spacing: 16
                     ColumnLayout { Layout.fillWidth: true; spacing: 6
-                        Text { text: "RubenCampoa / Beta-music-player"; color: "#253044"; font.pixelSize: 15; font.bold: true }
-                        Text { text: "项目代码完全开源，欢迎 Star、提交 Issue 或 Contributing 代码！"; color: "#7d8796"; font.pixelSize: 11 }
+                        Text { Layout.fillWidth: true; text: "RubenCampoa / Beta-music-player"; color: "#253044"; font.pixelSize: 15; font.bold: true; elide: Text.ElideRight }
+                        Text { Layout.fillWidth: true; text: "项目代码完全开源，欢迎 Star、提交 Issue 或 Contributing 代码！"; color: "#7d8796"; font.pixelSize: 11; elide: Text.ElideRight }
                     }
-                    ActionButton { text: "♧  项目 GitHub 仓库  ↗"; width: 170; accent: true; onClicked: Qt.openUrlExternally("https://github.com/RubenCampoa/Beta-music-player") }
+                    ActionButton { text: "♧  项目 GitHub 仓库  ↗"; Layout.preferredWidth: 170; Layout.alignment: Qt.AlignRight | Qt.AlignVCenter; accent: true; onClicked: Qt.openUrlExternally("https://github.com/RubenCampoa/Beta-music-player") }
                 }
             }
         }
@@ -132,11 +137,14 @@ ScrollView {
     component ActionButton: Rectangle {
         id: action
         property string text: ""; property bool accent: false; signal clicked()
+        implicitWidth: Math.max(170, actionLabel.implicitWidth + 32)
+        implicitHeight: 36
+        Layout.preferredHeight: 36
         height: 36; radius: 11; color: accent ? (actionMouse.containsMouse ? "#fa233b" : "#ff2d55") : actionMouse.containsMouse ? "#161f2937" : "#0b1f2937"
         border.color: accent ? "transparent" : "#161f2937"; scale: actionMouse.pressed ? 0.95 : 1
         Behavior on color { ColorAnimation { duration: 160 } }
         Behavior on scale { NumberAnimation { duration: 130; easing.type: Easing.OutBack } }
-        Text { anchors.centerIn: parent; text: action.text; color: action.accent ? "white" : "#4b5563"; font.pixelSize: 11; font.bold: action.accent }
+        Text { id: actionLabel; anchors.centerIn: parent; text: action.text; color: action.accent ? "white" : "#4b5563"; font.pixelSize: 11; font.bold: action.accent }
         MouseArea { id: actionMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: action.clicked() }
     }
 }

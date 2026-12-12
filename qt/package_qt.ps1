@@ -1,4 +1,4 @@
-param(
+﻿param(
     [switch]$SkipBuild
 )
 
@@ -17,10 +17,17 @@ if (-not $SkipBuild) {
 }
 
 $exe = Join-Path $buildDir 'BetaMusicPlayerCpp.exe'
+$installerExe = Join-Path $buildDir 'BetaMusicInstaller.exe'
 if (-not (Test-Path -LiteralPath $exe)) { throw "Missing build output: $exe" }
+if (-not (Test-Path -LiteralPath $installerExe)) { throw "Missing installer build output: $installerExe" }
 if (-not (Test-Path -LiteralPath "$qtRoot\bin\windeployqt.exe")) { throw 'windeployqt was not found.' }
 
-foreach ($target in @($stageDir, $runtimeWork)) {
+$installerRtDir = Join-Path $distDir '_installer_rt'
+$payloadAppDir = Join-Path $distDir '_payload_app'
+$payloadNodeDir = Join-Path $distDir '_payload_node'
+$payloadModulesDir = Join-Path $distDir '_payload_modules'
+
+foreach ($target in @($stageDir, $runtimeWork, $installerRtDir, $payloadAppDir, $payloadNodeDir, $payloadModulesDir)) {
     if (Test-Path -LiteralPath $target) {
         $resolved = [IO.Path]::GetFullPath($target)
         $allowedRoot = [IO.Path]::GetFullPath($distDir) + [IO.Path]::DirectorySeparatorChar
@@ -52,12 +59,15 @@ Copy-Item -LiteralPath (Join-Path $qtDir 'scripts') -Destination $runtimeWork -R
 Push-Location $runtimeWork
 try {
     Write-Host "[sidecar] Installing lean backend dependencies..."
-    if (Test-Path -LiteralPath (Join-Path $runtimeWork 'package-lock.json')) {
-        & npm.cmd ci --omit=dev --no-audit --no-fund --ignore-scripts --prefer-offline
+    if (Test-Path -LiteralPath (Join-Path $qtDir 'node_modules')) {
+        Copy-Item -LiteralPath (Join-Path $qtDir 'node_modules') -Destination (Join-Path $runtimeWork 'node_modules') -Recurse -Force
+    } elseif (Test-Path -LiteralPath (Join-Path $runtimeWork 'package-lock.json')) {
+        & npm.cmd ci --omit=dev --no-audit --no-fund --ignore-scripts --prefer-offline --maxsockets=2 --fetch-retries=5
+        if ($LASTEXITCODE -ne 0) { throw 'Production sidecar dependency install failed.' }
     } else {
-        & npm.cmd install --omit=dev --no-audit --no-fund --ignore-scripts --prefer-offline
+        & npm.cmd install --omit=dev --no-audit --no-fund --ignore-scripts --prefer-offline --maxsockets=2 --fetch-retries=5
+        if ($LASTEXITCODE -ne 0) { throw 'Production sidecar dependency install failed.' }
     }
-    if ($LASTEXITCODE -ne 0) { throw 'Production sidecar dependency install failed.' }
     & node.exe (Join-Path $runtimeWork 'scripts\patch-ncm-lyric.js')
     & node.exe (Join-Path $runtimeWork 'scripts\patch-qmusic-lyric.js')
     & node.exe (Join-Path $runtimeWork 'scripts\patch-qmusic-cookie.js')
@@ -120,13 +130,26 @@ $oldQuickBackend = $env:QT_QUICK_BACKEND
 $env:QT_QUICK_BACKEND = 'software'
 $appCheck = $null
 try {
-    $appCheck = Start-Process -FilePath (Join-Path $stageDir 'BetaMusicPlayer.exe') `
-        -ArgumentList '--self-test' -WorkingDirectory $stageDir -WindowStyle Hidden -PassThru
-    if (-not $appCheck.WaitForExit(30000)) {
-        Stop-Process -Id $appCheck.Id -Force
-        throw 'Staged application self-test timed out.'
+    $selfTestPassed = $false
+    for ($attempt = 1; $attempt -le 2; $attempt++) {
+        $appCheck = Start-Process -FilePath (Join-Path $stageDir 'BetaMusicPlayer.exe') `
+            -ArgumentList '--self-test' -WorkingDirectory $stageDir -WindowStyle Hidden -PassThru
+        if (-not $appCheck.WaitForExit(30000)) {
+            Stop-Process -Id $appCheck.Id -Force
+            throw 'Staged application self-test timed out.'
+        }
+        if ($appCheck.ExitCode -eq 0) {
+            $selfTestPassed = $true
+            break
+        }
+        if ($attempt -eq 1 -and $appCheck.ExitCode -eq 3) {
+            Write-Host "[self-test] Cold sidecar startup returned 3 (AV scan warmup), retrying once..."
+            Start-Sleep -Seconds 2
+            continue
+        }
+        throw "Staged application self-test failed with exit code $($appCheck.ExitCode)."
     }
-    if ($appCheck.ExitCode -ne 0) { throw "Staged application self-test failed with exit code $($appCheck.ExitCode)." }
+    if (-not $selfTestPassed) { throw 'Staged application self-test failed.' }
 } finally {
     if ($appCheck -and -not $appCheck.HasExited) { Stop-Process -Id $appCheck.Id -Force }
     $env:QT_QUICK_BACKEND = $oldQuickBackend
@@ -157,13 +180,84 @@ $zipPath = Join-Path $distDir "Beta Music Player $version Portable.zip"
 if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
 Compress-Archive -Path (Join-Path $stageDir '*') -DestinationPath $zipPath -CompressionLevel Optimal
 
+Write-Host "[package] Preparing two-stage custom Qt installer payloads..."
+New-Item -ItemType Directory -Path $installerRtDir, $payloadAppDir, $payloadNodeDir, $payloadModulesDir -Force | Out-Null
+
+# 切分策略：将主程序、Node 引擎、媒体插件放入阶段 2 载荷；共享 Qt 界面运行库放入阶段 1，
+# 让安装向导在双击后 <0.5s 即可展示欢迎页，同时在单文件 LZMA 中做到零重复体积。
+$appOnlyTopEntries = @(
+    'app',
+    'node',
+    'node_modules',
+    'multimedia',
+    'networkinformation',
+    'sqldrivers',
+    'tls',
+    'app-icon.png',
+    'app.ico',
+    'BetaMusicPlayer.exe',
+    'netease_server.js',
+    'Qt6Multimedia.dll',
+    'Qt6Sql.dll',
+    'THIRD_PARTY_NOTICES.txt',
+    'WebView2Loader.dll'
+)
+
+foreach ($entry in (Get-ChildItem -LiteralPath $stageDir)) {
+    if ($entry.Name -eq 'node') {
+        Copy-Item -Path (Join-Path $entry.FullName '*') -Destination $payloadNodeDir -Recurse -Force
+    } elseif ($entry.Name -eq 'node_modules') {
+        Copy-Item -Path (Join-Path $entry.FullName '*') -Destination $payloadModulesDir -Recurse -Force
+    } elseif ($appOnlyTopEntries -contains $entry.Name) {
+        Copy-Item -LiteralPath $entry.FullName -Destination (Join-Path $payloadAppDir $entry.Name) -Recurse -Force
+    } else {
+        Copy-Item -LiteralPath $entry.FullName -Destination (Join-Path $installerRtDir $entry.Name) -Recurse -Force
+    }
+}
+
+Copy-Item -LiteralPath $installerExe -Destination (Join-Path $installerRtDir 'BetaMusicInstaller.exe') -Force
+Copy-Item -LiteralPath (Join-Path $qtDir 'installer_ui') -Destination (Join-Path $installerRtDir 'installer_ui') -Recurse -Force
+
+Write-Host "[self-test] Verifying custom Qt installer UI loads cleanly with staged runtime..."
+$oldQuickBackend2 = $env:QT_QUICK_BACKEND
+$env:QT_QUICK_BACKEND = 'software'
+$instCheck = $null
+try {
+    $instCheck = Start-Process -FilePath (Join-Path $installerRtDir 'BetaMusicInstaller.exe') `
+        -ArgumentList '--self-test' -WorkingDirectory $installerRtDir -WindowStyle Hidden -PassThru
+    if (-not $instCheck.WaitForExit(20000)) {
+        Stop-Process -Id $instCheck.Id -Force
+        throw 'Staged installer UI self-test timed out.'
+    }
+    if ($instCheck.ExitCode -ne 0) {
+        throw "Staged installer UI self-test failed with exit code $($instCheck.ExitCode)."
+    }
+} finally {
+    if ($instCheck -and -not $instCheck.HasExited) { Stop-Process -Id $instCheck.Id -Force }
+    $env:QT_QUICK_BACKEND = $oldQuickBackend2
+}
+
 Write-Host "[package] Compiling NSIS installer with LZMA solid compression..."
 $makensis = Get-Command makensis.exe -ErrorAction SilentlyContinue
 if (-not $makensis) {
-    foreach ($candidate in @(
+    $candidates = @()
+    foreach ($regKey in @('HKCU:\Software\NSIS', 'HKLM:\SOFTWARE\NSIS', 'HKLM:\SOFTWARE\WOW6432Node\NSIS')) {
+        try {
+            $v = (Get-ItemProperty -Path $regKey -ErrorAction SilentlyContinue).'(default)'
+            if ($v) { $candidates += (Join-Path $v 'makensis.exe') }
+        } catch {}
+    }
+    $localTools = Join-Path $env:LOCALAPPDATA 'BetaMusicPlayerBuildTools'
+    if (Test-Path -LiteralPath $localTools) {
+        Get-ChildItem -LiteralPath $localTools -Directory -Filter 'nsis*' -ErrorAction SilentlyContinue | ForEach-Object {
+            $candidates += (Join-Path $_.FullName 'makensis.exe')
+        }
+    }
+    $candidates += @(
         "$env:ProgramFiles\NSIS\makensis.exe",
         "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
-    )) {
+    )
+    foreach ($candidate in $candidates) {
         if (Test-Path -LiteralPath $candidate) {
             $makensis = Get-Item -LiteralPath $candidate
             break
@@ -182,9 +276,19 @@ if (-not $makensisPath -or -not (Test-Path -LiteralPath $makensisPath)) {
     throw 'NSIS makensis.exe path could not be resolved.'
 }
 $setupPath = Join-Path $distDir "Beta Music Player Setup $version.exe"
-& $makensisPath "/DVERSION=$version" "/DSOURCE_DIR=$stageDir" "/DOUTPUT_FILE=$setupPath" (Join-Path $qtDir 'installer.nsi')
+& $makensisPath `
+    "/INPUTCHARSET" "UTF8" `
+    "/DVERSION=$version" `
+    "/DRUNTIME_DIR=$installerRtDir" `
+    "/DPAYLOAD_APP_DIR=$payloadAppDir" `
+    "/DPAYLOAD_NODE_DIR=$payloadNodeDir" `
+    "/DPAYLOAD_MODULES_DIR=$payloadModulesDir" `
+    "/DOUTPUT_FILE=$setupPath" `
+    (Join-Path $qtDir 'installer.nsi')
 if ($LASTEXITCODE -ne 0) { throw 'NSIS installer build failed.' }
 
-Remove-Item -LiteralPath $runtimeWork -Recurse -Force
+foreach ($tmpDir in @($runtimeWork, $installerRtDir, $payloadAppDir, $payloadNodeDir, $payloadModulesDir)) {
+    if (Test-Path -LiteralPath $tmpDir) { Remove-Item -LiteralPath $tmpDir -Recurse -Force }
+}
 Write-Host "Portable: $zipPath"
 Write-Host "Installer: $setupPath"

@@ -156,7 +156,9 @@ ScrollView {
             Layout.topMargin: 32
             title: "播放音质"
             icon: "♪"
-            hint: "平台不支持时会自动降级，不中断播放"
+            hint: bridge.currentAudioQuality
+                  ? ("当前实际音质：" + bridge.currentAudioQuality + " · 切换后即时重载当前歌曲")
+                  : "平台不支持时会自动降级，切换后即时生效"
             RowLayout {
                 Layout.fillWidth: true; spacing: 12
                 QualityCard { Layout.fillWidth: true; qualityKey: "standard"; label: "标准音质"; detail: "128 Kbps" }

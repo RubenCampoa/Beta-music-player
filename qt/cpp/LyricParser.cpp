@@ -38,6 +38,26 @@ bool isPersonnelOrMetaLine(const QString &text)
     return false;
 }
 
+bool isLeadingTitleLine(const QString &text)
+{
+    const QString trimmed = text.trimmed();
+    if (trimmed.isEmpty()) return false;
+    static const QRegularExpression titleLine(QStringLiteral("^.+[-—–－]\\s*\\S.*$"));
+    return titleLine.match(trimmed).hasMatch();
+}
+
+double extractOffsetSeconds(const QString &text)
+{
+    static const QRegularExpression offsetTag(
+        QStringLiteral("\\[offset:\\s*([+-]?\\d+)\\s*\\]"),
+        QRegularExpression::CaseInsensitiveOption);
+    const auto match = offsetTag.match(text);
+    if (!match.hasMatch()) return 0.0;
+    const int offsetMs = std::clamp(match.captured(1).toInt(), -60000, 60000);
+    // LRC / QRC 标准约定：正 offset 表示歌词整体提前显示。
+    return -double(offsetMs) / 1000.0;
+}
+
 } // namespace
 
 namespace LyricParser {
@@ -45,6 +65,7 @@ namespace LyricParser {
 QJsonArray parseLrc(const QString &text)
 {
     QJsonArray parsed;
+    const double offsetShiftSec = extractOffsetSeconds(text);
     const QRegularExpression pattern(QStringLiteral("\\[(\\d+):(\\d{2})(?:[.:](\\d{1,3}))?\\]\\s*(.*)"));
     for (const QString &line : text.split('\n')) {
         const auto match = pattern.match(line);
@@ -53,8 +74,9 @@ QJsonArray parseLrc(const QString &text)
         if (isPersonnelOrMetaLine(lyricText)) continue;
         const double fraction = match.captured(3).isEmpty() ? 0.0
             : match.captured(3).toDouble() / (match.captured(3).size() >= 3 ? 1000.0 : 100.0);
+        const double shifted = std::max(0.0, match.captured(1).toDouble() * 60 + match.captured(2).toDouble() + fraction + offsetShiftSec);
         parsed.append(QJsonObject{
-            {"time", match.captured(1).toDouble() * 60 + match.captured(2).toDouble() + fraction},
+            {"time", shifted},
             {"text", lyricText}, {"translation", ""}, {"words", QJsonArray()}
         });
     }
@@ -64,6 +86,7 @@ QJsonArray parseLrc(const QString &text)
 QJsonArray parseYrc(const QString &text)
 {
     QJsonArray lines;
+    const double offsetShiftSec = extractOffsetSeconds(text);
     const QRegularExpression linePattern(QStringLiteral("^\\[(\\d+),(\\d+)\\](.*)$"));
     const QRegularExpression wordPattern(
         QStringLiteral("\\((\\d+),(\\d+),(\\d+)\\)(.*?)(?=\\(\\d+,\\d+,\\d+\\)|$)"));
@@ -84,14 +107,16 @@ QJsonArray parseYrc(const QString &text)
             if (wordText.isEmpty()) continue;
             rendered += wordText;
             words.append(QJsonObject{
-                {"time", wordMatch.captured(1).toDouble() / 1000.0},
+                {"time", std::max(0.0, wordMatch.captured(1).toDouble() / 1000.0 + offsetShiftSec)},
                 {"duration", std::max(0.05, wordMatch.captured(2).toDouble() / 1000.0)},
                 {"text", wordText}
             });
         }
         if (!words.isEmpty() && !isPersonnelOrMetaLine(rendered)) {
+            const double lineTime = std::max(0.0, lineMatch.captured(1).toDouble() / 1000.0 + offsetShiftSec);
+            if (lines.isEmpty() && lineTime <= 0.05 && isLeadingTitleLine(rendered)) continue;
             lines.append(QJsonObject{
-                {"time", lineMatch.captured(1).toDouble() / 1000.0},
+                {"time", lineTime},
                 {"text", rendered.trimmed()}, {"translation", ""}, {"words", words}
             });
         }
@@ -128,6 +153,7 @@ QJsonArray parseQrc(const QString &document)
         content.replace(QStringLiteral("&amp;"), QStringLiteral("&"));
     }
     QList<QJsonObject> collected;
+    const double offsetShiftSec = extractOffsetSeconds(content);
     const QRegularExpression linePattern(QStringLiteral("^\\[(-?\\d+),(\\d+)\\](.*)$"));
     const QRegularExpression timingPattern(QStringLiteral("\\((-?\\d+),(\\d+)(?:,\\d+)?\\)"));
     for (const QString &raw : content.split(QLatin1Char('\n'))) {
@@ -149,7 +175,7 @@ QJsonArray parseQrc(const QString &document)
             const QString word = timedText.mid(wordStart, wordEnd - wordStart);
             if (!word.isEmpty()) {
                 words.append(QJsonObject{{"text", word},
-                    {"time", timing.captured(1).toDouble() / 1000.0},
+                    {"time", std::max(0.0, timing.captured(1).toDouble() / 1000.0 + offsetShiftSec)},
                     {"duration", std::max(0.05, timing.captured(2).toDouble() / 1000.0)}});
             }
             previousEnd = timing.capturedEnd();
@@ -165,12 +191,18 @@ QJsonArray parseQrc(const QString &document)
         for (const QJsonValue &word : std::as_const(words))
             rendered += word.toObject().value(QStringLiteral("text")).toString();
         if (isPersonnelOrMetaLine(rendered)) continue;
-        collected.append(QJsonObject{{"time", lineMatch.captured(1).toDouble() / 1000.0},
+        collected.append(QJsonObject{{"time", std::max(0.0, lineMatch.captured(1).toDouble() / 1000.0 + offsetShiftSec)},
             {"text", rendered}, {"translation", QString()}, {"words", words}});
     }
     std::sort(collected.begin(), collected.end(), [](const QJsonObject &left, const QJsonObject &right) {
         return left.value(QStringLiteral("time")).toDouble() < right.value(QStringLiteral("time")).toDouble();
     });
+    // 过滤 QQ 逐字歌词首行 0 秒处的 "歌名 - 歌手" 标题行，与 filterQqLyricLines 行为保持一致。
+    if (!collected.isEmpty()
+        && collected.first().value(QStringLiteral("time")).toDouble() <= 0.05
+        && isLeadingTitleLine(collected.first().value(QStringLiteral("text")).toString())) {
+        collected.removeFirst();
+    }
     QJsonArray lines;
     for (const QJsonObject &line : std::as_const(collected)) lines.append(line);
     return lines;
@@ -182,6 +214,8 @@ QString filterQqLyricLines(const QString &text)
     // 元信息行，以及词/曲/编曲等制作人员行和首行的 "歌名 - 歌手" 标题行。
     if (text.isEmpty()) return text;
     const QRegularExpression timeTag(QStringLiteral("\\[(\\d+):(\\d{2})(?:[.:]\\d{1,3})?\\]"));
+    const QRegularExpression offsetTag(QStringLiteral("^\\[offset:\\s*[+-]?\\d+\\s*\\]$"),
+                                       QRegularExpression::CaseInsensitiveOption);
     const QRegularExpression personnel(QStringLiteral("^(词|作词|曲|作曲|编曲|制作人|制作|和声|录音|混音|母带|监制|出品|发行|企划|统筹|文案|封面|OP|SP)[：:]\\s*"));
     const QRegularExpression titleLine(QStringLiteral("^.+[-—–－]\\s*\\S.*$"));
     QStringList kept;
@@ -189,6 +223,7 @@ QString filterQqLyricLines(const QString &text)
     const QStringList rawLines = text.split(QLatin1Char('\n'));
     for (int idx = 0; idx < rawLines.size(); ++idx) {
         const QString line = rawLines.at(idx);
+        if (offsetTag.match(line.trimmed()).hasMatch()) { kept << line.trimmed(); continue; }
         if (!timeTag.match(line).hasMatch()) continue;
         if (firstTimedIdx < 0) firstTimedIdx = idx;
         const auto m = timeTag.match(line);

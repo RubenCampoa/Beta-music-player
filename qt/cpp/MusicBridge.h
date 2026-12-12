@@ -97,6 +97,7 @@ class MusicBridge final : public QObject
     Q_PROPERTY(bool muted READ muted NOTIFY mutedChanged)
     Q_PROPERTY(QString audioEffectMode READ audioEffectMode NOTIFY audioEffectChanged)
     Q_PROPERTY(int channelBalance READ channelBalance NOTIFY audioEffectChanged)
+    Q_PROPERTY(QString currentAudioQuality READ currentAudioQuality NOTIFY currentAudioQualityChanged)
 
 public:
     explicit MusicBridge(QObject *parent = nullptr);
@@ -183,7 +184,10 @@ public:
     Q_INVOKABLE void set_channel_balance(int balance);
     QString audioEffectMode() const;
     int channelBalance() const;
+    QString currentAudioQuality() const { return m_currentAudioQuality; }
     Q_INVOKABLE void set_lyric_offset(int milliseconds);
+    Q_INVOKABLE void nudge_lyric_offset(int deltaMs);
+    Q_INVOKABLE void sync_lyric_line_to_now(int lineIndex);
     Q_INVOKABLE void set_qq_cookie(const QString &cookie);
     Q_INVOKABLE void toggle_queue_drawer();
     Q_INVOKABLE void toggle_login_modal();
@@ -254,6 +258,7 @@ signals:
     void lastErrorChanged();
     void mutedChanged(bool muted);
     void audioEffectChanged();
+    void currentAudioQualityChanged();
 
 private:
     void checkForUpdates(bool silent);
@@ -266,19 +271,22 @@ private:
     void requestQqPublicSearch(const QString &query);
     void handleQqSongs(const QByteArray &payload);
     void requestLyrics(const QJsonObject &song);
-    void requestPlayUrl(const QJsonObject &song, bool autoplay);
+    void requestPlayUrl(const QJsonObject &song, bool autoplay, qint64 resumePositionMs = -1);
     void startResolvedPlayback(const QJsonObject &song, const QString &mediaUrl,
-                               bool autoplay, quint64 serial);
+                               bool autoplay, quint64 serial,
+                               const QString &qualityLabel = {}, qint64 resumePositionMs = -1);
     void skipUnavailableTrack(const QString &reason);
     void prefetchNextPlayUrl();
     QString playCacheKey(const QJsonObject &song) const;
     void invalidatePlayUrlCache();
-    void requestQqPlayUrl(const QJsonObject &song, bool autoplay, quint64 serial, int qualityIndex = 0);
+    void requestQqPlayUrl(const QJsonObject &song, bool autoplay, quint64 serial,
+                          int qualityIndex = 0, qint64 resumePositionMs = -1);
     void requestQqCreatedPlaylists(const QString &uin, bool silent = false);
     void requestQqLikedPlaylist(const QString &uin, const QJsonArray &createdPlaylists, bool silent = false);
     void requestQqCollectedPlaylists(const QString &uin, const QJsonArray &createdPlaylists, bool silent = false);
     void requestPlayLevel(const QJsonObject &song, const QStringList &levels,
-                          int levelIndex, bool autoplay, quint64 serial);
+                          int levelIndex, bool autoplay, quint64 serial,
+                          qint64 resumePositionMs = -1);
     void requestLoginQrKey();
     void requestLoginQrImage(const QString &key);
     void pollLoginQr();
@@ -345,6 +353,7 @@ private:
     QJsonArray m_fluidColors;
     QJsonObject m_current;
     QJsonObject m_favorites;
+    QJsonObject m_lyricOffsets;
     QJsonObject m_settings;
     QJsonObject m_playlistDetail;
     QJsonObject m_accounts;
@@ -365,7 +374,9 @@ private:
     QSet<QString> m_pendingAvatarDownloads;
     QHash<QString, QJsonObject> m_playlistCache;
     QHash<QString, QString> m_playUrlCache;
+    QHash<QString, QString> m_playQualityCache;
     QHash<QString, qint64> m_playUrlCachedAt;
+    QString m_currentAudioQuality;
     QSet<QString> m_pendingPlayPrefetch;
     quint64 m_playCacheGeneration = 0;
     QString m_storagePath;

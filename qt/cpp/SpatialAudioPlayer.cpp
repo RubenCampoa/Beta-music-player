@@ -770,6 +770,7 @@ void SpatialAudioPlayer::workerLoop(uint64_t generation, const QUrl &url)
 
     // Decode loop
     std::vector<float> stereoTemp;
+    bool needClockSync = true;
     while (!m_stopRequested.load() && m_generation.load() == generation) {
         const qint64 seekTarget = m_pendingSeekMs.exchange(-1);
         if (seekTarget >= 0) {
@@ -781,6 +782,7 @@ void SpatialAudioPlayer::workerLoop(uint64_t generation, const QUrl &url)
             PropVariantClear(&var);
             m_eofDecoded.store(false);
             m_eosNotified.store(false);
+            needClockSync = true;
         }
 
         {
@@ -819,6 +821,24 @@ void SpatialAudioPlayer::workerLoop(uint64_t generation, const QUrl &url)
             continue;
         }
         if (!sample) continue;
+
+        // 将播放时钟与 Media Foundation 实际解码时间戳对齐，消除 VBR MP3 / AAC / HTTP 拖动后的长期漂移。
+        if (timestamp >= 0) {
+            const qint64 sampleMs = timestamp / 10000LL;
+            size_t bufferedSamples = 0;
+            {
+                std::lock_guard<std::mutex> lock(m_ringMutex);
+                bufferedSamples = m_ringCount;
+            }
+            const qint64 bufferedMs = (qint64(bufferedSamples / 2) * 1000LL) / std::max<UINT32>(1, actualRate);
+            const qint64 actualPlayingMs = std::max<qint64>(0, sampleMs - bufferedMs);
+            const qint64 currentReportedMs = position();
+            if (needClockSync || std::abs(actualPlayingMs - currentReportedMs) > 350) {
+                m_seekBaseMs.store(actualPlayingMs);
+                m_playedFrames.store(0);
+                needClockSync = false;
+            }
+        }
 
         ComPtr<IMFMediaBuffer> buffer;
         if (FAILED(sample->ConvertToContiguousBuffer(&buffer)) || !buffer) continue;
@@ -908,6 +928,10 @@ void SpatialAudioPlayer::activateFallbackOnMainThread(uint64_t generation, const
     m_fallbackAudio.setVolume(m_volume.load());
     m_fallbackAudio.setMuted(m_muted.load());
     m_fallbackPlayer.setSource(url);
+    const qint64 pendingPos = m_seekBaseMs.load();
+    if (pendingPos > 0) {
+        m_fallbackPlayer.setPosition(pendingPos);
+    }
     if (m_desiredPlaying.load()) {
         m_fallbackPlayer.play();
     }

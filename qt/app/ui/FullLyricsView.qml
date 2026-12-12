@@ -382,87 +382,143 @@ Item {
                         }
                     }
 
-                    // 歌词快慢偏移微调滑块
-                    RowLayout {
+                    // 歌词快慢偏移校准（支持 ±60s 大延迟，按钮步进 + ±10s 滑块 + 右键任意歌词句一键对齐）
+                    ColumnLayout {
                         Layout.fillWidth: true
                         Layout.topMargin: Math.max(4, Math.min(8, (leftColumn.availableH - 480) * 0.08))
-                        spacing: 8
-                        AppIcon {
-                            Layout.preferredWidth: 13
-                            Layout.preferredHeight: 13
-                            name: "clock"
-                            color: "#ffffff"
-                            opacity: 0.65
-                        }
-                        Text {
-                            text: "歌词微调"
-                            color: "#d7dbe2"
-                            font.pixelSize: 11
-                            font.weight: Font.Medium
-                        }
-                        Rectangle {
-                            id: offsetTrack
+                        spacing: 5
+
+                        RowLayout {
                             Layout.fillWidth: true
-                            Layout.preferredHeight: 5
-                            radius: 3
-                            color: "#38ffffff"
-
-                            // 中间 0ms 基准线
-                            Rectangle {
-                                anchors.horizontalCenter: parent.horizontalCenter
-                                width: 1.5; height: 7
-                                anchors.verticalCenter: parent.verticalCenter
-                                color: "#60ffffff"
+                            spacing: 6
+                            AppIcon {
+                                Layout.preferredWidth: 13
+                                Layout.preferredHeight: 13
+                                name: "clock"
+                                color: "#ffffff"
+                                opacity: 0.65
+                            }
+                            Text {
+                                text: "歌词校准"
+                                color: "#d7dbe2"
+                                font.pixelSize: 11
+                                font.weight: Font.Medium
                             }
 
-                            Rectangle {
-                                id: offsetThumb
-                                width: 11; height: 11; radius: 5.5
-                                anchors.verticalCenter: parent.verticalCenter
-                                color: bridge.lyricOffset !== 0 ? "#fb7185" : "#ffffff"
-                                x: Math.max(0, Math.min(parent.width - width, (bridge.lyricOffset + 2000) / 4000 * (parent.width - width)))
-                                layer.enabled: true
-                                layer.effect: MultiEffect {
-                                    shadowEnabled: true
-                                    shadowColor: "#60000000"
-                                    shadowBlur: 0.35
-                                    blurMax: 6
+                            Repeater {
+                                model: [
+                                    { label: "-5s", delta: -5000 },
+                                    { label: "-0.5s", delta: -500 },
+                                    { label: "+0.5s", delta: 500 },
+                                    { label: "+5s", delta: 5000 }
+                                ]
+                                delegate: Rectangle {
+                                    Layout.preferredWidth: nudgeText.implicitWidth + 10
+                                    Layout.preferredHeight: 20
+                                    radius: 6
+                                    color: nudgeMa.containsMouse ? "#32ffffff" : "#18ffffff"
+                                    border.width: 1
+                                    border.color: "#22ffffff"
+                                    Text {
+                                        id: nudgeText
+                                        anchors.centerIn: parent
+                                        text: modelData.label
+                                        color: "#e5e7eb"
+                                        font.pixelSize: 10
+                                        font.family: "Consolas"
+                                    }
+                                    MouseArea {
+                                        id: nudgeMa
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: bridge.nudge_lyric_offset(modelData.delta)
+                                    }
                                 }
                             }
 
-                            MouseArea {
-                                anchors.fill: parent
-                                cursorShape: Qt.PointingHandCursor
-                                onDoubleClicked: bridge.set_lyric_offset(0)
-                                onPressed: update(mouseX)
-                                onPositionChanged: if (pressed) update(mouseX)
-                                function update(xValue) {
-                                    var ratio = Math.max(0, Math.min(1, xValue / width))
-                                    bridge.set_lyric_offset(Math.round((ratio - 0.5) * 4000))
+                            Item { Layout.fillWidth: true }
+
+                            Rectangle {
+                                Layout.preferredWidth: Math.max(52, offsetBadgeText.implicitWidth + 12)
+                                Layout.preferredHeight: 20
+                                radius: 10
+                                color: bridge.lyricOffset !== 0 ? "#33fb7185" : "#18ffffff"
+                                border.width: 1
+                                border.color: bridge.lyricOffset !== 0 ? "#55fb7185" : "#20ffffff"
+
+                                Text {
+                                    id: offsetBadgeText
+                                    anchors.centerIn: parent
+                                    text: {
+                                        var v = bridge.lyricOffset
+                                        var sign = v > 0 ? "+" : ""
+                                        if (Math.abs(v) >= 1000) return sign + (v / 1000).toFixed(1) + "s"
+                                        return sign + v + "ms"
+                                    }
+                                    color: bridge.lyricOffset !== 0 ? "#fb7185" : "#d1d5db"
+                                    font.pixelSize: 10
+                                    font.family: "Consolas"
+                                    font.bold: bridge.lyricOffset !== 0
+                                }
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: bridge.set_lyric_offset(0)
                                 }
                             }
                         }
-                        Rectangle {
-                            Layout.preferredWidth: 52
-                            Layout.preferredHeight: 20
-                            radius: 10
-                            color: bridge.lyricOffset !== 0 ? "#33fb7185" : "#18ffffff"
-                            border.width: 1
-                            border.color: bridge.lyricOffset !== 0 ? "#55fb7185" : "#20ffffff"
 
-                            Text {
-                                anchors.centerIn: parent
-                                text: (bridge.lyricOffset > 0 ? "+" : "") + bridge.lyricOffset + "ms"
-                                color: bridge.lyricOffset !== 0 ? "#fb7185" : "#d1d5db"
-                                font.pixelSize: 10
-                                font.family: "Consolas"
-                                font.bold: bridge.lyricOffset !== 0
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Rectangle {
+                                id: offsetTrack
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 5
+                                radius: 3
+                                color: "#38ffffff"
+
+                                // 中间 0ms 基准线
+                                Rectangle {
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    width: 1.5; height: 7
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    color: "#60ffffff"
+                                }
+
+                                Rectangle {
+                                    id: offsetThumb
+                                    width: 11; height: 11; radius: 5.5
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    color: bridge.lyricOffset !== 0 ? "#fb7185" : "#ffffff"
+                                    x: Math.max(0, Math.min(parent.width - width, (bridge.lyricOffset + 10000) / 20000 * (parent.width - width)))
+                                    layer.enabled: true
+                                    layer.effect: MultiEffect {
+                                        shadowEnabled: true
+                                        shadowColor: "#60000000"
+                                        shadowBlur: 0.35
+                                        blurMax: 6
+                                    }
+                                }
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onDoubleClicked: bridge.set_lyric_offset(0)
+                                    onPressed: update(mouseX)
+                                    onPositionChanged: if (pressed) update(mouseX)
+                                    function update(xValue) {
+                                        var ratio = Math.max(0, Math.min(1, xValue / width))
+                                        bridge.set_lyric_offset(Math.round(((ratio - 0.5) * 20000) / 50) * 50)
+                                    }
+                                }
                             }
-
-                            MouseArea {
-                                anchors.fill: parent
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: bridge.set_lyric_offset(0)
+                            Text {
+                                text: "右键歌词一键对齐"
+                                color: "#68aeb4c0"
+                                font.pixelSize: 10
                             }
                         }
                     }

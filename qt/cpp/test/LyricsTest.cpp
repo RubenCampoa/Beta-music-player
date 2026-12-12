@@ -122,6 +122,22 @@ void testLyricParserNamespace()
     const QJsonArray qrc = LyricParser::parseQrc(
         QStringLiteral("<Lyric_1 LyricContent=\"[1000,2000](1000,500)你好\"/>"));
     CHECK(qrc.size() == 1);
+
+    const QJsonArray qrcWithTitle = LyricParser::parseQrc(QStringLiteral(
+        "<Lyric_1 LyricContent=\"[0,3000]Letting Go (0,1000)- (1000,500)蔡健雅 (Tanya Chua)(1500,1500)\n"
+        "[12000,2500]这是一封离别信(12000,2500)\"/>"));
+    CHECK(qrcWithTitle.size() == 1);
+    if (qrcWithTitle.size() == 1) {
+        CHECK(near(qrcWithTitle.first().toObject().value("time").toDouble(), 12.0));
+        CHECK(qrcWithTitle.first().toObject().value("text").toString() == QStringLiteral("这是一封离别信"));
+    }
+
+    const QJsonArray lrcWithOffset = LyricParser::parseLrc(QStringLiteral(
+        "[offset:2000]\n[00:10.00]带偏移的歌词\n"));
+    CHECK(lrcWithOffset.size() == 1);
+    if (lrcWithOffset.size() == 1) {
+        CHECK(near(lrcWithOffset.first().toObject().value("time").toDouble(), 8.0));
+    }
 }
 
 void testIncompleteWordTimedFallback()

@@ -756,6 +756,7 @@ void MusicBridge::loadLegacyStorage()
     retainSupportedPlatforms(m_homePlaylistsByPlatform);
     m_userPlaylists = m_userPlaylistsByPlatform.value(m_platform).toArray();
     m_favorites = m_storageRoot.value("favorites").toObject();
+    m_lyricOffsets = m_storageRoot.value(QStringLiteral("lyricOffsets")).toObject();
     // Older Qt builds stored the song snapshot without an isLiked field.  The
     // object key is the source of truth, so migrate the snapshot in memory and
     // let the next normal storage flush persist the normalized representation.
@@ -828,6 +829,7 @@ void MusicBridge::flushLegacyStorage()
     m_storageRoot.insert(QStringLiteral("homeSongs"), m_homeSongsByPlatform);
     m_storageRoot.insert(QStringLiteral("homePlaylists"), m_homePlaylistsByPlatform);
     m_storageRoot.insert("favorites", m_favorites);
+    m_storageRoot.insert(QStringLiteral("lyricOffsets"), m_lyricOffsets);
     QJsonArray history;
     for (const QString &entry : m_searchHistory) history.append(entry);
     m_storageRoot.insert("searchHistory", history);
@@ -1473,9 +1475,12 @@ void MusicBridge::requestQqPublicSearch(const QString &query)
                     QString cover;
                     if (!albummid.isEmpty() && albummid != QStringLiteral("00000000000000"))
                         cover = QStringLiteral("https://y.gtimg.cn/music/photo_new/T002R800x800M000") + albummid + QStringLiteral(".jpg");
+                    const QString mediaMid = item.value(QStringLiteral("strMediaMid")).toString(
+                        item.value(QStringLiteral("file")).toObject().value(QStringLiteral("media_mid")).toString());
                     parsed.append(QJsonObject{
                         {"id", QStringLiteral("qq-") + songmid},
                         {"platformId", songmid},
+                        {"mediaMid", mediaMid},
                         {"name", item.value("songname").toString()},
                         {"artist", singers.join(QStringLiteral(", "))},
                         {"album", item.value("albumname").toString()},
@@ -1528,7 +1533,9 @@ void MusicBridge::handleQqSongs(const QByteArray &payload)
                                             || jsonPositive(item.value("is_vip"))
                                             || jsonPositive(item.value("vip"))
                                             || jsonInteger(item.value("vip_type")) > 0;
-        QJsonObject song{{"id", QStringLiteral("qq-") + mid}, {"platformId", mid},
+        const QString mediaMid = item.value(QStringLiteral("strMediaMid")).toString(
+            item.value(QStringLiteral("file")).toObject().value(QStringLiteral("media_mid")).toString());
+        QJsonObject song{{"id", QStringLiteral("qq-") + mid}, {"platformId", mid}, {"mediaMid", mediaMid},
             {"name", item.value("songname").toString(item.value("name").toString())},
             {"artist", artists.join(QStringLiteral(", "))},
             {"album", item.value("albumname").toString(album.value("name").toString())},
@@ -1764,10 +1771,13 @@ void MusicBridge::setCurrentIndex(int index, bool autoplay, bool resetFailureCou
     m_handlingPlaybackFailure = false;
     // 立即终止上一首，避免用户点击后旧歌曲还继续播放、造成“切歌没响应”的感觉。
     m_player.stop();
-    set_lyric_offset(0);
     m_playRecoveryAttempted = false;
     prepareAudioOutput();
     m_currentIndex = index; m_current = m_queue.at(index).toObject();
+    const QString songKey = m_current.value(QStringLiteral("id")).toString();
+    const int savedOffset = songKey.isEmpty() ? 0 : m_lyricOffsets.value(songKey).toInt(0);
+    m_lyricOffset = std::clamp(savedOffset, -60000, 60000);
+    emit lyricOffsetChanged(m_lyricOffset);
     if (songIsFavorite(m_current))
         m_current.insert(QStringLiteral("isLiked"), true);
     requestCoverPalette(m_current.value("cover").toString());
@@ -1776,7 +1786,14 @@ void MusicBridge::setCurrentIndex(int index, bool autoplay, bool resetFailureCou
     // switch every view to the locally cached, lossless file URL.
     cacheCover(m_current.value("cover").toString());
     if (m_current.value("source").toString() == "local") {
-        m_player.setSource(QUrl(m_current.value("audioUrl").toString()));
+        const QString localUrl = m_current.value("audioUrl").toString();
+        const QString ext = QFileInfo(QUrl(localUrl).toLocalFile()).suffix().toUpper();
+        if (ext == QStringLiteral("FLAC") || ext == QStringLiteral("WAV") || ext == QStringLiteral("ALAC"))
+            m_currentAudioQuality = QStringLiteral("本地无损 (%1)").arg(ext);
+        else
+            m_currentAudioQuality = ext.isEmpty() ? QStringLiteral("本地音频") : QStringLiteral("本地音频 (%1)").arg(ext);
+        emit currentAudioQualityChanged();
+        m_player.setSource(QUrl(localUrl));
         requestLyrics(m_current);
         if (autoplay) m_player.play();
         emit currentSongChanged();
@@ -1787,6 +1804,8 @@ void MusicBridge::setCurrentIndex(int index, bool autoplay, bool resetFailureCou
         skipUnavailableTrack(QStringLiteral("该曲目暂时没有可用音源"));
         return;
     }
+    m_currentAudioQuality = QStringLiteral("解析音质中...");
+    emit currentAudioQualityChanged();
     requestPlayUrl(m_current, autoplay);
     requestLyrics(m_current);
     emit currentSongChanged();
@@ -2088,32 +2107,76 @@ void MusicBridge::computeFluidPalette(QImage image)
     }
 }
 
-void MusicBridge::requestPlayUrl(const QJsonObject &song, bool autoplay)
+namespace {
+
+QString formatQqQualityLabel(const QString &requestedQuality, const QString &mediaUrl)
+{
+    const QString lower = mediaUrl.toLower();
+    if (lower.contains(QStringLiteral(".flac")) || lower.contains(QStringLiteral("/f000")))
+        return QStringLiteral("FLAC 无损");
+    if (lower.contains(QStringLiteral(".ape")) || lower.contains(QStringLiteral("/a000")))
+        return QStringLiteral("APE 无损");
+    if (lower.contains(QStringLiteral("/m800")))
+        return QStringLiteral("极高 320 Kbps");
+    if (lower.contains(QStringLiteral("/m500")))
+        return QStringLiteral("标准 128 Kbps");
+    if (lower.contains(QStringLiteral(".m4a")) || lower.contains(QStringLiteral("/c400")))
+        return QStringLiteral("标准 M4A");
+    if (requestedQuality == QStringLiteral("flac")) return QStringLiteral("FLAC 无损");
+    if (requestedQuality == QStringLiteral("320")) return QStringLiteral("极高 320 Kbps");
+    if (requestedQuality == QStringLiteral("128")) return QStringLiteral("标准 128 Kbps");
+    return QStringLiteral("标准 M4A");
+}
+
+QString formatNeteaseQualityLabel(const QJsonObject &media, const QString &requestedLevel)
+{
+    const QString level = media.value(QStringLiteral("level")).toString(requestedLevel).toLower();
+    const QString type = media.value(QStringLiteral("type")).toString().toUpper();
+    const int brKbps = media.value(QStringLiteral("br")).toInt() / 1000;
+    if (level == QStringLiteral("hires") || level == QStringLiteral("jymaster") || level == QStringLiteral("sky"))
+        return brKbps > 0 ? QStringLiteral("Hi-Res 无损 · %1 Kbps").arg(brKbps) : QStringLiteral("Hi-Res 无损");
+    if (level == QStringLiteral("lossless") || type == QStringLiteral("FLAC"))
+        return brKbps > 0 ? QStringLiteral("FLAC 无损 · %1 Kbps").arg(brKbps) : QStringLiteral("FLAC 无损");
+    if (level == QStringLiteral("exhigh") || brKbps >= 300)
+        return QStringLiteral("极高 %1 Kbps").arg(brKbps > 0 ? brKbps : 320);
+    if (level == QStringLiteral("higher") || brKbps >= 180)
+        return QStringLiteral("较高 %1 Kbps").arg(brKbps > 0 ? brKbps : 192);
+    return QStringLiteral("标准 %1 Kbps").arg(brKbps > 0 ? brKbps : 128);
+}
+
+} // namespace
+
+void MusicBridge::requestPlayUrl(const QJsonObject &song, bool autoplay, qint64 resumePositionMs)
 {
     const quint64 serial = ++m_playRequestSerial;
     const QString cacheKey = playCacheKey(song);
     const qint64 cachedAt = m_playUrlCachedAt.value(cacheKey);
     if (!cacheKey.isEmpty() && !m_playUrlCache.value(cacheKey).isEmpty()
         && QDateTime::currentMSecsSinceEpoch() - cachedAt < 8 * 60 * 1000) {
-        startResolvedPlayback(song, m_playUrlCache.value(cacheKey), autoplay, serial);
+        startResolvedPlayback(song, m_playUrlCache.value(cacheKey), autoplay, serial,
+                              m_playQualityCache.value(cacheKey), resumePositionMs);
         return;
     }
     if (song.value("source").toString() == "qq") {
-        requestQqPlayUrl(song, autoplay, serial);
+        requestQqPlayUrl(song, autoplay, serial, 0, resumePositionMs);
         return;
     }
     const QString quality = m_settings.value("audioQuality").toString("high");
-    const QString requested = quality == "lossless" ? "lossless"
-                              : quality == "standard" ? "standard" : "exhigh";
-    QStringList levels{requested, QStringLiteral("exhigh"), QStringLiteral("standard")};
-    levels.removeDuplicates();
-    requestPlayLevel(song, levels, 0, autoplay, serial);
+    QStringList levels;
+    if (quality == QStringLiteral("lossless"))
+        levels = {QStringLiteral("lossless"), QStringLiteral("exhigh"), QStringLiteral("higher"), QStringLiteral("standard")};
+    else if (quality == QStringLiteral("standard"))
+        levels = {QStringLiteral("standard")};
+    else
+        levels = {QStringLiteral("exhigh"), QStringLiteral("higher"), QStringLiteral("standard")};
+    requestPlayLevel(song, levels, 0, autoplay, serial, resumePositionMs);
 }
 
 void MusicBridge::invalidatePlayUrlCache()
 {
     ++m_playCacheGeneration;
     m_playUrlCache.clear();
+    m_playQualityCache.clear();
     m_playUrlCachedAt.clear();
     m_pendingPlayPrefetch.clear();
 }
@@ -2123,22 +2186,31 @@ QString MusicBridge::playCacheKey(const QJsonObject &song) const
     const QString source = song.value(QStringLiteral("source")).toString();
     const QString platformId = song.value(QStringLiteral("platformId")).toVariant().toString();
     if (source.isEmpty() || platformId.isEmpty()) return {};
-    return source + QLatin1Char(':') + platformId;
+    const QString quality = m_settings.value(QStringLiteral("audioQuality")).toString(QStringLiteral("high"));
+    return source + QLatin1Char(':') + platformId + QLatin1Char(':') + quality;
 }
 
 void MusicBridge::startResolvedPlayback(const QJsonObject &song, const QString &mediaUrl,
-                                        bool autoplay, quint64 serial)
+                                        bool autoplay, quint64 serial,
+                                        const QString &qualityLabel, qint64 resumePositionMs)
 {
     if (serial != m_playRequestSerial || mediaUrl.isEmpty()) return;
     const QString key = playCacheKey(song);
     if (!key.isEmpty()) {
         m_playUrlCache.insert(key, mediaUrl);
+        if (!qualityLabel.isEmpty()) m_playQualityCache.insert(key, qualityLabel);
         m_playUrlCachedAt.insert(key, QDateTime::currentMSecsSinceEpoch());
+    }
+    if (!qualityLabel.isEmpty() && m_currentAudioQuality != qualityLabel) {
+        m_currentAudioQuality = qualityLabel;
+        emit currentAudioQualityChanged();
     }
     appendTrace(QByteArray("player:resolved source=")
                 + song.value(QStringLiteral("source")).toString().toUtf8()
+                + " quality=" + qualityLabel.toUtf8()
                 + " cached=" + (key.isEmpty() ? "0" : "1"));
     m_player.setSource(QUrl(mediaUrl));
+    if (resumePositionMs > 0) m_player.setPosition(resumePositionMs);
     if (autoplay) m_player.play();
     QTimer::singleShot(200, this, &MusicBridge::prefetchNextPlayUrl);
 }
@@ -2189,18 +2261,31 @@ void MusicBridge::prefetchNextPlayUrl()
     if (!m_playUrlCache.value(key).isEmpty()
         && QDateTime::currentMSecsSinceEpoch() - cachedAt < 8 * 60 * 1000) return;
 
+    const QString settingQuality = m_settings.value(QStringLiteral("audioQuality")).toString(QStringLiteral("high"));
+    QString requestedQuality;
     QUrl url;
     if (source == QStringLiteral("netease")) {
+        requestedQuality = settingQuality == QStringLiteral("lossless") ? QStringLiteral("lossless")
+                         : settingQuality == QStringLiteral("standard") ? QStringLiteral("standard")
+                                                                        : QStringLiteral("exhigh");
         QUrlQuery query;
         query.addQueryItem(QStringLiteral("id"), platformId);
-        query.addQueryItem(QStringLiteral("level"), QStringLiteral("standard"));
+        query.addQueryItem(QStringLiteral("level"), requestedQuality);
         url = localApiUrl(QStringLiteral("/song/url/v1"), query);
     } else if (source == QStringLiteral("qq")) {
+        if (settingQuality == QStringLiteral("standard") || m_qqCookie.isEmpty())
+            requestedQuality = QStringLiteral("128");
+        else if (settingQuality == QStringLiteral("lossless"))
+            requestedQuality = QStringLiteral("flac");
+        else
+            requestedQuality = QStringLiteral("320");
         url = QUrl(QStringLiteral("http://127.0.0.1:") + QString::number(m_qqPort)
                    + QStringLiteral("/getMusicPlay"));
         QUrlQuery query;
         query.addQueryItem(QStringLiteral("songmid"), platformId);
-        query.addQueryItem(QStringLiteral("quality"), QStringLiteral("128"));
+        query.addQueryItem(QStringLiteral("quality"), requestedQuality);
+        const QString mediaMid = song.value(QStringLiteral("mediaMid")).toString();
+        if (!mediaMid.isEmpty()) query.addQueryItem(QStringLiteral("mediaId"), mediaMid);
         url.setQuery(query);
     } else {
         return;
@@ -2213,7 +2298,7 @@ void MusicBridge::prefetchNextPlayUrl()
     const quint64 cacheGeneration = m_playCacheGeneration;
     auto *reply = m_network.get(request);
     connect(reply, &QNetworkReply::finished, this,
-            [this, reply, song, source, platformId, key, cacheGeneration] {
+            [this, reply, song, source, platformId, key, cacheGeneration, requestedQuality] {
         const QByteArray payload = reply->readAll();
         const bool ok = reply->error() == QNetworkReply::NoError;
         reply->deleteLater();
@@ -2222,6 +2307,7 @@ void MusicBridge::prefetchNextPlayUrl()
         if (!ok || payload.isEmpty()) return;
         const QJsonObject root = QJsonDocument::fromJson(payload).object();
         QString mediaUrl;
+        QString qualityLabel;
         if (source == QStringLiteral("netease")) {
             const QJsonArray data = root.value(QStringLiteral("data")).toArray();
             if (!data.isEmpty()) {
@@ -2233,6 +2319,8 @@ void MusicBridge::prefetchNextPlayUrl()
                     return;
                 }
                 mediaUrl = media.value(QStringLiteral("url")).toString();
+                if (!mediaUrl.isEmpty())
+                    qualityLabel = formatNeteaseQualityLabel(media, requestedQuality);
             }
         } else if (source == QStringLiteral("qq")) {
             QJsonObject data = root.value(QStringLiteral("data")).toObject();
@@ -2241,21 +2329,26 @@ void MusicBridge::prefetchNextPlayUrl()
             mediaUrl = data.value(QStringLiteral("playUrl")).toObject()
                            .value(platformId).toObject().value(QStringLiteral("url")).toString();
             if (mediaUrl.isEmpty()) mediaUrl = data.value(QStringLiteral("url")).toString();
+            if (!mediaUrl.isEmpty())
+                qualityLabel = formatQqQualityLabel(requestedQuality, mediaUrl);
         }
         if (mediaUrl.isEmpty()) return;
         m_playUrlCache.insert(key, mediaUrl);
+        if (!qualityLabel.isEmpty()) m_playQualityCache.insert(key, qualityLabel);
         m_playUrlCachedAt.insert(key, QDateTime::currentMSecsSinceEpoch());
-        appendTrace(QByteArray("player:prefetched key=") + key.toUtf8());
+        appendTrace(QByteArray("player:prefetched key=") + key.toUtf8() + " quality=" + qualityLabel.toUtf8());
     });
 }
 
-void MusicBridge::requestQqPlayUrl(const QJsonObject &song, bool autoplay, quint64 serial, int qualityIndex)
+void MusicBridge::requestQqPlayUrl(const QJsonObject &song, bool autoplay, quint64 serial,
+                                   int qualityIndex, qint64 resumePositionMs)
 {
+    const QString setting = m_settings.value(QStringLiteral("audioQuality")).toString(QStringLiteral("high"));
     QStringList qualities;
-    if (m_settings.value(QStringLiteral("audioQuality")).toString() == QStringLiteral("standard"))
+    if (setting == QStringLiteral("standard") || m_qqCookie.isEmpty())
         qualities = {QStringLiteral("128"), QStringLiteral("m4a")};
-      else if (m_qqCookie.isEmpty())
-          qualities = {QStringLiteral("128"), QStringLiteral("m4a")};
+    else if (setting == QStringLiteral("lossless"))
+        qualities = {QStringLiteral("flac"), QStringLiteral("320"), QStringLiteral("128"), QStringLiteral("m4a")};
     else
         qualities = {QStringLiteral("320"), QStringLiteral("128"), QStringLiteral("m4a")};
     if (qualityIndex >= qualities.size()) {
@@ -2264,15 +2357,19 @@ void MusicBridge::requestQqPlayUrl(const QJsonObject &song, bool autoplay, quint
             : QStringLiteral("QQ 音乐未返回可播放音源"));
         return;
     }
+    const QString requestedQuality = qualities.at(qualityIndex);
     QUrl url(QStringLiteral("http://127.0.0.1:") + QString::number(m_qqPort) + QStringLiteral("/getMusicPlay"));
     QUrlQuery params;
     params.addQueryItem("songmid", song.value("platformId").toString());
-    params.addQueryItem("quality", qualities.at(qualityIndex));
+    params.addQueryItem("quality", requestedQuality);
+    const QString mediaMid = song.value(QStringLiteral("mediaMid")).toString();
+    if (!mediaMid.isEmpty()) params.addQueryItem(QStringLiteral("mediaId"), mediaMid);
     url.setQuery(params);
     QNetworkRequest request(url);
     request.setTransferTimeout(12000);
     auto *reply = m_network.get(request);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, autoplay, song, serial, qualityIndex] {
+    connect(reply, &QNetworkReply::finished, this,
+            [this, reply, autoplay, song, serial, qualityIndex, requestedQuality, resumePositionMs] {
         const QJsonObject root = QJsonDocument::fromJson(reply->readAll()).object();
         reply->deleteLater();
         if (serial != m_playRequestSerial) return;
@@ -2282,15 +2379,17 @@ void MusicBridge::requestQqPlayUrl(const QJsonObject &song, bool autoplay, quint
         QString mediaUrl = data.value("playUrl").toObject().value(mid).toObject().value("url").toString();
         if (mediaUrl.isEmpty()) mediaUrl = data.value("url").toString();
         if (mediaUrl.isEmpty()) {
-            requestQqPlayUrl(song, autoplay, serial, qualityIndex + 1);
+            requestQqPlayUrl(song, autoplay, serial, qualityIndex + 1, resumePositionMs);
             return;
         }
-        startResolvedPlayback(song, mediaUrl, autoplay, serial);
+        startResolvedPlayback(song, mediaUrl, autoplay, serial,
+                              formatQqQualityLabel(requestedQuality, mediaUrl), resumePositionMs);
     });
 }
 
 void MusicBridge::requestPlayLevel(const QJsonObject &song, const QStringList &levels,
-                                   int levelIndex, bool autoplay, quint64 serial)
+                                   int levelIndex, bool autoplay, quint64 serial,
+                                   qint64 resumePositionMs)
 {
     if (serial != m_playRequestSerial) return;
     if (levelIndex >= levels.size()) {
@@ -2298,7 +2397,7 @@ void MusicBridge::requestPlayLevel(const QJsonObject &song, const QStringList &l
             const QString id = song.value("platformId").toString();
             startResolvedPlayback(song,
                 QStringLiteral("https://music.163.com/song/media/outer/url?id=") + id + QStringLiteral(".mp3"),
-                autoplay, serial);
+                autoplay, serial, QStringLiteral("标准 128 Kbps"), resumePositionMs);
         } else {
             skipUnavailableTrack(QStringLiteral("无法获取 VIP 音源，请确认网易云会员登录状态"));
         }
@@ -2312,7 +2411,7 @@ void MusicBridge::requestPlayLevel(const QJsonObject &song, const QStringList &l
     request.setRawHeader("User-Agent", "Mozilla/5.0");
     auto *reply = m_network.get(request);
     connect(reply, &QNetworkReply::finished, this,
-            [this, reply, song, levels, levelIndex, autoplay, serial] {
+            [this, reply, song, levels, levelIndex, autoplay, serial, resumePositionMs] {
         const QByteArray payload = reply->readAll();
         const bool networkOk = reply->error() == QNetworkReply::NoError;
         reply->deleteLater();
@@ -2332,13 +2431,15 @@ void MusicBridge::requestPlayLevel(const QJsonObject &song, const QStringList &l
             const bool vipActive = m_accounts.value(source).toObject()
                                        .value(QStringLiteral("vipActive")).toBool();
             if (!vipActive || !isShortTrialResponse(media, song)) {
-                startResolvedPlayback(song, mediaUrl, autoplay, serial);
+                startResolvedPlayback(song, mediaUrl, autoplay, serial,
+                                      formatNeteaseQualityLabel(media, levels.at(levelIndex)),
+                                      resumePositionMs);
                 return;
             }
             appendTrace(QByteArray("player:trial-rejected level=")
                         + levels.at(levelIndex).toUtf8());
         }
-        requestPlayLevel(song, levels, levelIndex + 1, autoplay, serial);
+        requestPlayLevel(song, levels, levelIndex + 1, autoplay, serial, resumePositionMs);
     });
 }
 
@@ -2524,11 +2625,31 @@ void MusicBridge::set_setting_value(const QString &key, const QVariant &value)
 }
 void MusicBridge::set_audio_quality(const QString &quality)
 {
-    if (m_settings.value(QStringLiteral("audioQuality")).toString() == quality) return;
-    m_settings.insert(QStringLiteral("audioQuality"), quality);
+    const QString normalized = (quality == QStringLiteral("standard")
+                                || quality == QStringLiteral("high")
+                                || quality == QStringLiteral("lossless"))
+        ? quality : QStringLiteral("high");
+    if (m_settings.value(QStringLiteral("audioQuality")).toString() == normalized) return;
+    m_settings.insert(QStringLiteral("audioQuality"), normalized);
     invalidatePlayUrlCache();
     saveSettings();
     emit settingsChanged();
+
+    const QString label = normalized == QStringLiteral("lossless") ? QStringLiteral("无损音质 (FLAC)")
+                        : normalized == QStringLiteral("standard") ? QStringLiteral("标准音质 (128 Kbps)")
+                                                                   : QStringLiteral("极高音质 (320 Kbps)");
+    if (m_currentIndex >= 0 && m_currentIndex < m_queue.size()
+        && m_current.value(QStringLiteral("source")).toString() != QStringLiteral("local")
+        && !m_current.value(QStringLiteral("platformId")).toString().isEmpty()) {
+        const bool wasPlaying = isPlaying();
+        const qint64 resumePosMs = m_player.position();
+        m_currentAudioQuality = QStringLiteral("正在切换音质...");
+        emit currentAudioQualityChanged();
+        requestPlayUrl(m_current, wasPlaying, resumePosMs);
+        show_toast(QStringLiteral("已切换为 %1，正在无缝重载当前曲目").arg(label));
+    } else {
+        show_toast(QStringLiteral("已切换为 %1").arg(label));
+    }
 }
 
 QString MusicBridge::audioEffectMode() const
@@ -2585,12 +2706,38 @@ void MusicBridge::set_channel_balance(int balance)
 }
 void MusicBridge::set_lyric_offset(int milliseconds)
 {
-    const int clamped = std::clamp(milliseconds, -2000, 2000);
+    const int clamped = std::clamp(milliseconds, -60000, 60000);
     if (m_lyricOffset == clamped) return;
     m_lyricOffset = clamped;
+    const QString songKey = m_current.value(QStringLiteral("id")).toString();
+    if (!songKey.isEmpty()) {
+        if (clamped == 0) m_lyricOffsets.remove(songKey);
+        else m_lyricOffsets.insert(songKey, clamped);
+        saveLegacyStorage();
+    }
     emit lyricOffsetChanged(m_lyricOffset);
     // 立即重算 activeIndex，让全屏/桌面歌词行随偏移即时跳动。
     emit positionChanged(positionMs());
+}
+
+void MusicBridge::nudge_lyric_offset(int deltaMs)
+{
+    set_lyric_offset(m_lyricOffset + deltaMs);
+}
+
+void MusicBridge::sync_lyric_line_to_now(int lineIndex)
+{
+    if (lineIndex < 0 || lineIndex >= m_lyrics.size()) return;
+    const double lineTimeSec = m_lyrics.at(lineIndex).toObject().value(QStringLiteral("time")).toDouble(-1.0);
+    if (lineTimeSec < 0.0) return;
+    constexpr int kDefaultLyricCompensationMs = 250;
+    const int targetOffset = int(std::lround(lineTimeSec * 1000.0)) - (positionMs() + kDefaultLyricCompensationMs);
+    set_lyric_offset(targetOffset);
+    const QString sign = m_lyricOffset > 0 ? QStringLiteral("+") : QString();
+    const QString text = std::abs(m_lyricOffset) >= 1000
+        ? QStringLiteral("%1%2s").arg(sign).arg(double(m_lyricOffset) / 1000.0, 0, 'f', 1)
+        : QStringLiteral("%1%2ms").arg(sign).arg(m_lyricOffset);
+    show_toast(QStringLiteral("已将该句对齐当前进度（偏移 %1，已为本曲记住）").arg(text));
 }
 void MusicBridge::saveSettings() { saveLegacyStorage(); }
 void MusicBridge::setBusy(bool busy)
