@@ -5,6 +5,7 @@
 #include <QAudioOutput>
 #include <QAudioSink>
 #include <QIODevice>
+#include <QMediaDevices>
 #include <QMediaPlayer>
 #include <QObject>
 #include <QString>
@@ -145,6 +146,7 @@ private:
 
     // Dedicated high-priority audio output thread so GUI layout/page switches
     // never block QAudioSink pull callbacks or cause audio stuttering.
+    QMediaDevices m_mediaDevices;
     QThread m_audioThread;
     AudioOutputWorker *m_outputWorker = nullptr;
     QAudioDevice m_device;

@@ -196,11 +196,12 @@ int main(int argc, char *argv[])
     nativeFrame.attach(window);
     // 二次启动时，已有实例收到 "show" 后唤起主窗口（含从托盘恢复）。
     QObject::connect(&singleInstanceServer, &QLocalServer::newConnection, &singleInstanceServer,
-                     [window, &singleInstanceServer] {
+                     [window, &singleInstanceServer, &bridge] {
         while (QLocalSocket *connection = singleInstanceServer.nextPendingConnection()) {
             connection->disconnectFromServer();
             connection->deleteLater();
         }
+        bridge.ensureSidecarReadyOnWake();
         if (!window) return;
         // 从隐藏（托盘）或最小化状态恢复并前置主窗口。
         window->show();

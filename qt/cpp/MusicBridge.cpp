@@ -532,6 +532,56 @@ MusicBridge::MusicBridge(QObject *parent)
     });
     restoreLocalLibrary();
     appendTrace("bridge:library-restored");
+
+    // 仅在构造阶段绑定一次侧车进程信号，确保后续异常崩溃自动重启时不会重复触发槽函数。
+    m_localApi.setProcessChannelMode(QProcess::MergedChannels);
+    connect(&m_localApi, &QProcess::readyReadStandardOutput, this, [this] {
+        const QByteArray output = m_localApi.readAllStandardOutput();
+        if (output.contains("[NetEase API] Ready")) {
+            m_sidecarNeteaseLogged = true;
+            appendTrace("sidecar:netease-ready");
+        }
+        if (output.contains("[QQ Music API] Ready")) {
+            m_sidecarQqLogged = true;
+            appendTrace("sidecar:qq-ready");
+        }
+        if (output.contains("Startup failed") || output.contains("Server error"))
+            appendTrace("sidecar:provider-error");
+        if (m_sidecarNeteaseLogged && m_sidecarQqLogged && !m_sidecarReady && m_sidecarStarting) {
+            const quint64 gen = m_sidecarGeneration;
+            QTimer::singleShot(0, this, [this, gen] {
+                if (gen == m_sidecarGeneration && !m_sidecarReady)
+                    probeLocalApi(60, gen);
+            });
+        }
+    });
+    connect(&m_localApi, &QProcess::errorOccurred, this, [](QProcess::ProcessError error) {
+        appendTrace(QByteArray("sidecar:error=") + QByteArray::number(int(error)));
+    });
+    connect(&m_localApi, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
+            [this](int code, QProcess::ExitStatus status) {
+        appendTrace(QByteArray("sidecar:finished code=") + QByteArray::number(code)
+                    + " status=" + QByteArray::number(int(status)));
+        m_sidecarReady = false;
+        m_sidecarStarting = false;
+        m_ownsLocalApi = false;
+        if (m_shuttingDown
+            || QCoreApplication::arguments().contains(QStringLiteral("--sidecar-self-test")))
+            return;
+        if (m_sidecarRestartCount < 5) {
+            ++m_sidecarRestartCount;
+            const int backoffMs = 1000 * m_sidecarRestartCount;
+            appendTrace(QByteArray("sidecar:auto-restart attempt=")
+                        + QByteArray::number(m_sidecarRestartCount));
+            QTimer::singleShot(backoffMs, this, [this] {
+                if (!m_shuttingDown && !m_sidecarReady && !m_sidecarStarting
+                    && m_localApi.state() == QProcess::NotRunning) {
+                    ensureLocalApi();
+                }
+            });
+        }
+    });
+
     ensureLocalApi();
     appendTrace(QByteArray("bridge:sidecar=") + (m_sidecarReady ? "ready" : "failed"));
 
@@ -588,13 +638,16 @@ MusicBridge::MusicBridge(QObject *parent)
     connect(&m_player, &SpatialAudioPlayer::errorOccurred, this, [this](QMediaPlayer::Error, const QString &message) {
         appendTrace(QByteArray("player:error=") + message.toUtf8());
         if (!m_current.isEmpty() && m_current.value(QStringLiteral("source")).toString() != QStringLiteral("local")
-            && !m_playRecoveryAttempted) {
+            && m_playFallbackQualityStep < 2) {
+            ++m_playFallbackQualityStep;
             m_playRecoveryAttempted = true;
             const QString key = playCacheKey(m_current);
             m_playUrlCache.remove(key);
             m_playUrlCachedAt.remove(key);
-            show_toast(QStringLiteral("播放连接已失效，正在刷新音源"));
-            requestPlayUrl(m_current, true);
+            show_toast(m_playFallbackQualityStep == 1
+                ? QStringLiteral("当前音质加载失败，正在自动降级重试…")
+                : QStringLiteral("播放连接已失效，正在切换备用音源…"));
+            requestPlayUrl(m_current, true, -1, m_playFallbackQualityStep);
             return;
         }
         skipUnavailableTrack(message.isEmpty()
@@ -640,6 +693,7 @@ MusicBridge::MusicBridge(QObject *parent)
 
 MusicBridge::~MusicBridge()
 {
+    m_shuttingDown = true;
     if (m_storageDirty)
         flushLegacyStorage();
     if (m_ownsLocalApi && m_localApi.state() != QProcess::NotRunning) {
@@ -648,6 +702,31 @@ MusicBridge::~MusicBridge()
             m_localApi.kill();
             m_localApi.waitForFinished(1500);
         }
+    }
+}
+
+void MusicBridge::ensureSidecarReadyOnWake()
+{
+    m_network.clearConnectionCache();
+    prepareAudioOutput();
+    if (m_sidecarReady && m_localApi.state() == QProcess::Running) {
+        if (probeSidecar(m_neteasePort, "netease", m_sidecarToken, 120)
+            && probeSidecar(m_qqPort, "qq", m_sidecarToken, 120)) {
+            if (QDateTime::currentMSecsSinceEpoch() - m_lastAccountRefreshMs > 10 * 60 * 1000)
+                refreshAllAccountsOnLaunch();
+            return;
+        }
+        appendTrace("sidecar:wake-probe-failed");
+        m_sidecarReady = false;
+        if (m_localApi.state() != QProcess::NotRunning) {
+            m_localApi.kill();
+            m_localApi.waitForFinished(1000);
+        }
+        m_ownsLocalApi = false;
+    }
+    if (!m_sidecarStarting && m_localApi.state() == QProcess::NotRunning) {
+        m_sidecarRestartCount = 0;
+        ensureLocalApi();
     }
 }
 
@@ -875,6 +954,20 @@ void MusicBridge::persistLocalLibrary()
 
 void MusicBridge::ensureLocalApi()
 {
+    if (m_shuttingDown) return;
+    if (m_sidecarStarting && m_localApi.state() != QProcess::NotRunning) return;
+    if (m_localApi.state() != QProcess::NotRunning) {
+        m_localApi.kill();
+        m_localApi.waitForFinished(1000);
+    }
+
+    const quint64 generation = ++m_sidecarGeneration;
+    m_sidecarReady = false;
+    m_sidecarStarting = true;
+    m_sidecarNeteaseLogged = false;
+    m_sidecarQqLogged = false;
+    m_ownsLocalApi = false;
+
     const QString appDirectory = QCoreApplication::applicationDirPath();
     QString script = QDir(appDirectory).absoluteFilePath(QStringLiteral("netease_server.js"));
     bool bundledSidecar = QFileInfo::exists(script);
@@ -883,6 +976,7 @@ void MusicBridge::ensureLocalApi()
         if (QFileInfo(developmentScript).isFile()) script = developmentScript;
     }
     if (!QFile::exists(script)) {
+        m_sidecarStarting = false;
         setLastError(QStringLiteral("内置音乐平台服务文件缺失"));
         QTimer::singleShot(0, this, [this] { show_toast(m_lastError); });
         return;
@@ -897,12 +991,11 @@ void MusicBridge::ensureLocalApi()
         m_qqPort = qqReservation.serverPort();
     }
     if (!m_neteasePort || !m_qqPort) {
+        m_sidecarStarting = false;
         setLastError(QStringLiteral("无法分配本地音乐平台服务端口"));
         QTimer::singleShot(0, this, [this] { show_toast(m_lastError); });
         return;
     }
-    // Keep all three sockets reserved until every port has been chosen, then
-    // release them together immediately before starting the bundled services.
     neteaseReservation.close();
     qqReservation.close();
     m_sidecarToken = (QUuid::createUuid().toString(QUuid::WithoutBraces)
@@ -915,12 +1008,14 @@ void MusicBridge::ensureLocalApi()
     } else if (!bundledSidecar) {
         const QString developmentNode = QStandardPaths::findExecutable(QStringLiteral("node"));
         if (developmentNode.isEmpty()) {
+            m_sidecarStarting = false;
             setLastError(QStringLiteral("开发环境未找到 Node.js；请先在 qt 目录安装侧车依赖"));
             QTimer::singleShot(0, this, [this] { show_toast(m_lastError); });
             return;
         }
         m_localApi.setProgram(developmentNode);
     } else {
+        m_sidecarStarting = false;
         setLastError(QStringLiteral("内置 Node.js 运行时缺失，拒绝从系统 PATH 启动"));
         QTimer::singleShot(0, this, [this] { show_toast(m_lastError); });
         return;
@@ -930,94 +1025,93 @@ void MusicBridge::ensureLocalApi()
     QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
     environment.insert(QStringLiteral("BETA_NETEASE_PORT"), QString::number(m_neteasePort));
     environment.insert(QStringLiteral("BETA_QQ_PORT"), QString::number(m_qqPort));
-    // QProcess cleanup covers normal shutdown.  Give the sidecar the parent
-    // PID as well so it can terminate itself after a debugger stop, crash or
-    // forced process termination, where MusicBridge::~MusicBridge never runs.
     environment.insert(QStringLiteral("BETA_PARENT_PID"),
                        QString::number(QCoreApplication::applicationPid()));
     environment.insert(QStringLiteral("BETA_SIDECAR_TOKEN"), QString::fromUtf8(m_sidecarToken));
     m_localApi.setProcessEnvironment(environment);
-    // Always drain the child output.  Besides making startup failures visible
-    // in an opt-in trace, this prevents a long-running provider process from
-    // ever blocking on a full redirected output pipe.
-    m_localApi.setProcessChannelMode(QProcess::MergedChannels);
-    connect(&m_localApi, &QProcess::readyReadStandardOutput, this, [this] {
-        const QByteArray output = m_localApi.readAllStandardOutput();
-        // Provider request logs may contain authentication cookies.  Record
-        // only coarse startup milestones while still draining all output.
-        if (output.contains("[NetEase API] Ready")) appendTrace("sidecar:netease-ready");
-        if (output.contains("[QQ Music API] Ready")) appendTrace("sidecar:qq-ready");
-        if (output.contains("Startup failed") || output.contains("Server error"))
-            appendTrace("sidecar:provider-error");
-    });
-    connect(&m_localApi, &QProcess::errorOccurred, this, [](QProcess::ProcessError error) {
-        appendTrace(QByteArray("sidecar:error=") + QByteArray::number(int(error)));
-    });
-    connect(&m_localApi, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
-            [](int code, QProcess::ExitStatus status) {
-        appendTrace(QByteArray("sidecar:finished code=") + QByteArray::number(code)
-                    + " status=" + QByteArray::number(int(status)));
-    });
+
     appendTrace(QByteArray("sidecar:start program=") + m_localApi.program().toUtf8()
                 + " ports=" + QByteArray::number(m_neteasePort) + ','
                 + QByteArray::number(m_qqPort));
     m_localApi.start();
-    m_ownsLocalApi = m_localApi.waitForStarted(1500);
+    // 冷启动（重启后/杀毒扫描 92MB node.exe 时）进程拉起可能耗时 2~4 秒，放宽启动等待上限。
+    m_ownsLocalApi = m_localApi.waitForStarted(5000);
     if (!m_ownsLocalApi) {
+        m_sidecarStarting = false;
         setLastError(QStringLiteral("内置音乐平台服务启动失败"));
         QTimer::singleShot(0, this, [this] { show_toast(m_lastError); });
         return;
     }
-    // Packaging/CI explicitly asks for a synchronous health result. During a
-    // normal GUI launch, poll from the event loop instead: provider modules can
-    // take several seconds to initialise and must not delay the first window.
     if (QCoreApplication::arguments().contains(QStringLiteral("--sidecar-self-test"))) {
-        for (int attempt = 0; attempt < 50; ++attempt) {
+        for (int attempt = 0; attempt < 150; ++attempt) {
             if (probeSidecar(m_neteasePort, "netease", m_sidecarToken, 120)
                 && probeSidecar(m_qqPort, "qq", m_sidecarToken, 120)) {
                 m_sidecarReady = true;
+                m_sidecarStarting = false;
                 return;
             }
-            QThread::msleep(80);
+            QThread::msleep(100);
         }
+        m_sidecarStarting = false;
         setLastError(QStringLiteral("内置音乐平台服务健康检查失败"));
         m_localApi.kill();
         m_localApi.waitForFinished(1000);
         m_ownsLocalApi = false;
         return;
     }
-    QTimer::singleShot(0, this, [this] { probeLocalApi(50); });
+    // 常规桌面启动最多等待 25.5 秒（170 * 150ms），避免冷盘或杀毒扫描期间误杀正在初始化的 node.exe。
+    QTimer::singleShot(150, this, [this, generation] { probeLocalApi(170, generation); });
 }
 
-void MusicBridge::probeLocalApi(int attemptsRemaining)
+bool MusicBridge::ensureSidecarAlive()
 {
-    if (probeSidecar(m_neteasePort, "netease", m_sidecarToken, 60)
-        && probeSidecar(m_qqPort, "qq", m_sidecarToken, 60)) {
+    if (m_sidecarReady && m_localApi.state() == QProcess::Running)
+        return true;
+    if (m_localApi.state() == QProcess::NotRunning && !m_sidecarStarting) {
+        m_sidecarRestartCount = 0;
+        ensureLocalApi();
+    }
+    return false;
+}
+
+void MusicBridge::probeLocalApi(int attemptsRemaining, quint64 generation)
+{
+    if (m_shuttingDown || generation != m_sidecarGeneration || m_sidecarReady)
+        return;
+    if (probeSidecar(m_neteasePort, "netease", m_sidecarToken, 100)
+        && probeSidecar(m_qqPort, "qq", m_sidecarToken, 100)) {
         m_sidecarReady = true;
+        m_sidecarStarting = false;
+        m_sidecarRestartCount = 0;
+        m_network.clearConnectionCache();
+        setLastError({});
         appendTrace("sidecar:ready");
-        const QString neteaseUserId = m_accounts.value(QStringLiteral("netease")).toObject()
-                                           .value(QStringLiteral("userId")).toString();
-        if (!m_cookie.isEmpty() && !neteaseUserId.isEmpty()) {
-            requestNeteaseVipInfo(neteaseUserId);
-            if (m_userPlaylistsByPlatform.value(QStringLiteral("netease")).toArray().isEmpty())
-                requestUserPlaylists(neteaseUserId, true);
+
+        if (m_hasPendingPlay) {
+            const QJsonObject pendingSong = m_pendingPlaySong;
+            const bool pendingAutoplay = m_pendingPlayAutoplay;
+            const qint64 pendingResume = m_pendingPlayResumeMs;
+            m_hasPendingPlay = false;
+            m_pendingPlaySong = QJsonObject{};
+            if (!pendingSong.isEmpty()
+                && pendingSong.value(QStringLiteral("id")) == m_current.value(QStringLiteral("id"))) {
+                requestPlayUrl(pendingSong, pendingAutoplay, pendingResume);
+                requestLyrics(pendingSong);
+            }
         }
-        const QString qqUserId = m_accounts.value(QStringLiteral("qq")).toObject()
-                                      .value(QStringLiteral("userId")).toString();
-        if (!m_qqCookie.isEmpty() && !qqUserId.isEmpty()) {
-            requestQqVipInfo();
-            requestQqUserPlaylists(qqUserId, true);
-        }
+
+        refreshAllAccountsOnLaunch();
         load_home_recommendations();
         return;
     }
     if (attemptsRemaining > 1 && m_localApi.state() != QProcess::NotRunning) {
-        QTimer::singleShot(80, this, [this, attemptsRemaining] {
-            probeLocalApi(attemptsRemaining - 1);
+        QTimer::singleShot(150, this, [this, attemptsRemaining, generation] {
+            probeLocalApi(attemptsRemaining - 1, generation);
         });
         return;
     }
-    setLastError(QStringLiteral("内置音乐平台服务健康检查失败"));
+    m_sidecarStarting = false;
+    setLastError(QStringLiteral("内置音乐平台服务启动超时，点击播放将自动重试"));
     appendTrace(QByteArray("sidecar:health-failed state=")
                 + QByteArray::number(int(m_localApi.state())));
     if (m_localApi.state() != QProcess::NotRunning) {
@@ -1162,6 +1256,7 @@ void MusicBridge::load_home_recommendations()
     if (!cachedPlaylists.isEmpty()) setHomePlaylists(cachedPlaylists);
     if (!cachedSongs.isEmpty()) setSongs(cachedSongs);
     else setBusy(true);
+    if (!ensureSidecarAlive()) return;
     if (m_platform == QStringLiteral("qq")) {
         requestQqHome();
         requestFastHomeSongs();
@@ -1265,14 +1360,17 @@ void MusicBridge::requestFastHomeSongs()
             QJsonObject{{QStringLiteral("data"), QJsonObject{{QStringLiteral("list"), songlist}}}})
             .toJson(QJsonDocument::Compact);
         const QJsonArray prevSongs = m_songs;
+        const QJsonArray prevQueue = m_queue;
         handleQqSongs(normalized);
         if (!m_songs.isEmpty()) {
             m_homeSongsByPlatform.insert(QStringLiteral("qq"), m_songs);
             saveLegacyStorage();
-            // 如果请求回来时用户已经切去了歌单详情/搜索页，只静默更新首页缓存，不覆盖当前页面列表
+            // 如果请求回来时用户已经切去了歌单详情/搜索页，只静默更新首页缓存，不覆盖当前页面列表和播放队列
             if (m_viewMode != QStringLiteral("discover") && !prevSongs.isEmpty()) {
                 m_songs = prevSongs;
+                m_queue = prevQueue;
                 emit songsChanged();
+                emit queueChanged();
             }
         }
     });
@@ -1318,6 +1416,11 @@ void MusicBridge::search(const QString &query)
     add_search_history(query);
     setBusy(true);
     setLastError({});
+    if (!ensureSidecarAlive()) {
+        show_toast(QStringLiteral("本地音乐服务正在恢复，请稍候片刻重试搜索"));
+        setBusy(false);
+        return;
+    }
     requestSearch(query);
 }
 void MusicBridge::add_search_history(const QString &query)
@@ -1480,6 +1583,7 @@ void MusicBridge::requestQqPublicSearch(const QString &query)
                     parsed.append(QJsonObject{
                         {"id", QStringLiteral("qq-") + songmid},
                         {"platformId", songmid},
+                        {"songId", jsonInt64(item.value("songid")) > 0 ? jsonInt64(item.value("songid")) : jsonInt64(item.value("id"))},
                         {"mediaMid", mediaMid},
                         {"name", item.value("songname").toString()},
                         {"artist", singers.join(QStringLiteral(", "))},
@@ -1535,7 +1639,9 @@ void MusicBridge::handleQqSongs(const QByteArray &payload)
                                             || jsonInteger(item.value("vip_type")) > 0;
         const QString mediaMid = item.value(QStringLiteral("strMediaMid")).toString(
             item.value(QStringLiteral("file")).toObject().value(QStringLiteral("media_mid")).toString());
-        QJsonObject song{{"id", QStringLiteral("qq-") + mid}, {"platformId", mid}, {"mediaMid", mediaMid},
+        QJsonObject song{{"id", QStringLiteral("qq-") + mid}, {"platformId", mid},
+            {"songId", jsonInt64(item.value("songid")) > 0 ? jsonInt64(item.value("songid")) : jsonInt64(item.value("id"))},
+            {"mediaMid", mediaMid},
             {"name", item.value("songname").toString(item.value("name").toString())},
             {"artist", artists.join(QStringLiteral(", "))},
             {"album", item.value("albumname").toString(album.value("name").toString())},
@@ -1772,6 +1878,7 @@ void MusicBridge::setCurrentIndex(int index, bool autoplay, bool resetFailureCou
     // 立即终止上一首，避免用户点击后旧歌曲还继续播放、造成“切歌没响应”的感觉。
     m_player.stop();
     m_playRecoveryAttempted = false;
+    m_playFallbackQualityStep = 0;
     prepareAudioOutput();
     m_currentIndex = index; m_current = m_queue.at(index).toObject();
     const QString songKey = m_current.value(QStringLiteral("id")).toString();
@@ -2146,19 +2253,30 @@ QString formatNeteaseQualityLabel(const QJsonObject &media, const QString &reque
 
 } // namespace
 
-void MusicBridge::requestPlayUrl(const QJsonObject &song, bool autoplay, qint64 resumePositionMs)
+void MusicBridge::requestPlayUrl(const QJsonObject &song, bool autoplay, qint64 resumePositionMs,
+                                 int startQualityIndex)
 {
     const quint64 serial = ++m_playRequestSerial;
     const QString cacheKey = playCacheKey(song);
     const qint64 cachedAt = m_playUrlCachedAt.value(cacheKey);
-    if (!cacheKey.isEmpty() && !m_playUrlCache.value(cacheKey).isEmpty()
+    if (startQualityIndex == 0 && !cacheKey.isEmpty() && !m_playUrlCache.value(cacheKey).isEmpty()
         && QDateTime::currentMSecsSinceEpoch() - cachedAt < 8 * 60 * 1000) {
         startResolvedPlayback(song, m_playUrlCache.value(cacheKey), autoplay, serial,
                               m_playQualityCache.value(cacheKey), resumePositionMs);
         return;
     }
+    if (!ensureSidecarAlive()) {
+        // 本地侧车仍在冷启动或异常恢复中：暂存播放请求，服务就绪后自动起播，绝不误判为无音源跳过整张歌单。
+        m_hasPendingPlay = true;
+        m_pendingPlaySong = song;
+        m_pendingPlayAutoplay = autoplay;
+        m_pendingPlayResumeMs = resumePositionMs;
+        show_toast(QStringLiteral("正在启动本地音乐服务，就绪后自动播放…"));
+        return;
+    }
+    m_hasPendingPlay = false;
     if (song.value("source").toString() == "qq") {
-        requestQqPlayUrl(song, autoplay, serial, 0, resumePositionMs);
+        requestQqPlayUrl(song, autoplay, serial, std::max(0, startQualityIndex), resumePositionMs);
         return;
     }
     const QString quality = m_settings.value("audioQuality").toString("high");
@@ -2169,7 +2287,8 @@ void MusicBridge::requestPlayUrl(const QJsonObject &song, bool autoplay, qint64 
         levels = {QStringLiteral("standard")};
     else
         levels = {QStringLiteral("exhigh"), QStringLiteral("higher"), QStringLiteral("standard")};
-    requestPlayLevel(song, levels, 0, autoplay, serial, resumePositionMs);
+    const int clampedStart = std::clamp(startQualityIndex, 0, std::max(0, int(levels.size()) - 1));
+    requestPlayLevel(song, levels, clampedStart, autoplay, serial, resumePositionMs);
 }
 
 void MusicBridge::invalidatePlayUrlCache()
@@ -2370,9 +2489,20 @@ void MusicBridge::requestQqPlayUrl(const QJsonObject &song, bool autoplay, quint
     auto *reply = m_network.get(request);
     connect(reply, &QNetworkReply::finished, this,
             [this, reply, autoplay, song, serial, qualityIndex, requestedQuality, resumePositionMs] {
+        const auto netErr = reply->error();
         const QJsonObject root = QJsonDocument::fromJson(reply->readAll()).object();
         reply->deleteLater();
         if (serial != m_playRequestSerial) return;
+        if (netErr == QNetworkReply::ConnectionRefusedError) {
+            m_sidecarReady = false;
+            m_hasPendingPlay = true;
+            m_pendingPlaySong = song;
+            m_pendingPlayAutoplay = autoplay;
+            m_pendingPlayResumeMs = resumePositionMs;
+            ensureSidecarAlive();
+            show_toast(QStringLiteral("本地音乐服务正在重连，稍候自动开始播放…"));
+            return;
+        }
         QJsonObject data = root.value("data").toObject();
         if (data.isEmpty()) data = root.value("response").toObject().value("data").toObject();
         const QString mid = song.value(QStringLiteral("platformId")).toString();
@@ -2393,14 +2523,7 @@ void MusicBridge::requestPlayLevel(const QJsonObject &song, const QStringList &l
 {
     if (serial != m_playRequestSerial) return;
     if (levelIndex >= levels.size()) {
-        if (!song.value("vip").toBool()) {
-            const QString id = song.value("platformId").toString();
-            startResolvedPlayback(song,
-                QStringLiteral("https://music.163.com/song/media/outer/url?id=") + id + QStringLiteral(".mp3"),
-                autoplay, serial, QStringLiteral("标准 128 Kbps"), resumePositionMs);
-        } else {
-            skipUnavailableTrack(QStringLiteral("无法获取 VIP 音源，请确认网易云会员登录状态"));
-        }
+        requestNeteaseFallbackSongUrl(song, autoplay, serial, resumePositionMs);
         return;
     }
 
@@ -2413,9 +2536,20 @@ void MusicBridge::requestPlayLevel(const QJsonObject &song, const QStringList &l
     connect(reply, &QNetworkReply::finished, this,
             [this, reply, song, levels, levelIndex, autoplay, serial, resumePositionMs] {
         const QByteArray payload = reply->readAll();
-        const bool networkOk = reply->error() == QNetworkReply::NoError;
+        const auto netErr = reply->error();
+        const bool networkOk = netErr == QNetworkReply::NoError;
         reply->deleteLater();
         if (serial != m_playRequestSerial) return;
+        if (netErr == QNetworkReply::ConnectionRefusedError) {
+            m_sidecarReady = false;
+            m_hasPendingPlay = true;
+            m_pendingPlaySong = song;
+            m_pendingPlayAutoplay = autoplay;
+            m_pendingPlayResumeMs = resumePositionMs;
+            ensureSidecarAlive();
+            show_toast(QStringLiteral("本地音乐服务正在重连，稍候自动开始播放…"));
+            return;
+        }
         QString mediaUrl;
         QJsonObject media;
         if (networkOk) {
@@ -2440,6 +2574,51 @@ void MusicBridge::requestPlayLevel(const QJsonObject &song, const QStringList &l
                         + levels.at(levelIndex).toUtf8());
         }
         requestPlayLevel(song, levels, levelIndex + 1, autoplay, serial, resumePositionMs);
+    });
+}
+
+void MusicBridge::requestNeteaseFallbackSongUrl(const QJsonObject &song, bool autoplay,
+                                                quint64 serial, qint64 resumePositionMs)
+{
+    if (serial != m_playRequestSerial) return;
+    const QString id = song.value(QStringLiteral("platformId")).toString();
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("id"), id);
+    const QString quality = m_settings.value(QStringLiteral("audioQuality")).toString(QStringLiteral("high"));
+    query.addQueryItem(QStringLiteral("br"),
+                       quality == QStringLiteral("lossless") ? QStringLiteral("999000")
+                       : quality == QStringLiteral("standard") ? QStringLiteral("128000")
+                                                               : QStringLiteral("320000"));
+    QNetworkRequest request{localApiUrl(QStringLiteral("/song/url"), query)};
+    request.setRawHeader("User-Agent", "Mozilla/5.0");
+    request.setTransferTimeout(12000);
+    auto *reply = m_network.get(request);
+    connect(reply, &QNetworkReply::finished, this,
+            [this, reply, song, id, autoplay, serial, resumePositionMs] {
+        const QByteArray payload = reply->readAll();
+        const bool ok = reply->error() == QNetworkReply::NoError;
+        reply->deleteLater();
+        if (serial != m_playRequestSerial) return;
+        if (ok && !payload.isEmpty()) {
+            const QJsonArray data = QJsonDocument::fromJson(payload).object().value(QStringLiteral("data")).toArray();
+            if (!data.isEmpty()) {
+                const QJsonObject media = data.first().toObject();
+                const QString mediaUrl = media.value(QStringLiteral("url")).toString();
+                if (!mediaUrl.isEmpty()) {
+                    startResolvedPlayback(song, mediaUrl, autoplay, serial,
+                                          formatNeteaseQualityLabel(media, QStringLiteral("standard")),
+                                          resumePositionMs);
+                    return;
+                }
+            }
+        }
+        if (!song.value(QStringLiteral("vip")).toBool()) {
+            startResolvedPlayback(song,
+                QStringLiteral("https://music.163.com/song/media/outer/url?id=") + id + QStringLiteral(".mp3"),
+                autoplay, serial, QStringLiteral("标准 128 Kbps"), resumePositionMs);
+        } else {
+            skipUnavailableTrack(QStringLiteral("无法获取 VIP 音源，请确认网易云会员登录状态"));
+        }
     });
 }
 
@@ -2995,34 +3174,122 @@ void MusicBridge::requestQqLoginQr()
     });
 }
 
-void MusicBridge::requestQqAccount()
+void MusicBridge::refreshAllAccountsOnLaunch()
+{
+    m_lastAccountRefreshMs = QDateTime::currentMSecsSinceEpoch();
+    // 每次打开客户端自动静默刷新网易云与 QQ 音乐账号资料（昵称、头像、会员状态、歌单与云端喜欢列表）。
+    if (!m_cookie.isEmpty()) {
+        requestNeteaseAccount(true);
+    }
+    if (!m_qqCookie.isEmpty()) {
+        requestQqAccount(true);
+    }
+}
+
+void MusicBridge::requestQqAccount(bool silent)
 {
     const QRegularExpression uinPattern(QStringLiteral("(?:^|;\\s*)(?:uin|p_uin)=o?(\\d+)"));
     const auto match = uinPattern.match(m_qqCookie);
     const QString uin = match.captured(1);
-    if (uin.isEmpty()) { m_loginStatus = QStringLiteral("QQ 登录会话中没有有效 UIN"); emit loginStateChanged(); return; }
+    if (uin.isEmpty()) {
+        if (!silent) {
+            m_loginStatus = QStringLiteral("QQ 登录会话中没有有效 UIN");
+            emit loginStateChanged();
+        }
+        return;
+    }
     QUrl url(QStringLiteral("http://127.0.0.1:") + QString::number(m_qqPort) + QStringLiteral("/user/getUserDetail"));
     QUrlQuery query;
     query.addQueryItem("uin", uin);
     url.setQuery(query);
-    auto *reply = m_network.get(QNetworkRequest(url));
-    connect(reply, &QNetworkReply::finished, this, [this, reply, uin] {
+    QNetworkRequest request(url);
+    request.setTransferTimeout(12000);
+    auto *reply = m_network.get(request);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, uin, silent] {
+        const bool ok = reply->error() == QNetworkReply::NoError;
         const QJsonObject root = QJsonDocument::fromJson(reply->readAll()).object();
         reply->deleteLater();
+        QJsonObject prevAccount = m_accounts.value(QStringLiteral("qq")).toObject();
         QJsonObject data = root.value("response").toObject().value("data").toObject();
         if (data.isEmpty()) data = root.value("data").toObject();
         const QJsonObject profile = data.value("creator").toObject().isEmpty()
             ? data.value("userinfo").toObject() : data.value("creator").toObject();
         QString avatar = profile.value("avatarUrl").toString(profile.value("headimg").toString());
         if (avatar.isEmpty()) avatar = QStringLiteral("https://q.qlogo.cn/headimg_dl?dst_uin=") + uin + QStringLiteral("&spec=640");
-        QJsonObject account{{"userId", uin},
-            {"nickname", profile.value("nick").toString(profile.value("nickname").toString(QStringLiteral("QQ用户") + uin.right(4)))},
-            {"avatarUrl", highResolutionCover(avatar, "qq")}, {"platform", "qq"}};
-        m_accounts.insert("qq", account);
-        cacheAvatar(account.value("avatarUrl").toString(), QStringLiteral("qq"));
-        emit accountChanged();
+        const QString prevNick = prevAccount.value(QStringLiteral("nickname")).toString();
+        const QString nickname = profile.value("nick").toString(
+            profile.value("nickname").toString(prevNick.isEmpty() ? (QStringLiteral("QQ用户") + uin.right(4)) : prevNick));
+        if (ok || prevAccount.isEmpty()) {
+            QJsonObject account = prevAccount;
+            account.insert(QStringLiteral("userId"), uin);
+            account.insert(QStringLiteral("nickname"), nickname);
+            account.insert(QStringLiteral("avatarUrl"), highResolutionCover(avatar, "qq"));
+            account.insert(QStringLiteral("platform"), QStringLiteral("qq"));
+            m_accounts.insert(QStringLiteral("qq"), account);
+            saveLegacyStorage();
+            cacheAvatar(account.value(QStringLiteral("avatarUrl")).toString(), QStringLiteral("qq"));
+            emit accountChanged();
+        }
         requestQqVipInfo();
-        requestQqUserPlaylists(uin);
+        requestQqUserPlaylists(uin, silent);
+        requestQqLikedSongsSync(uin);
+    });
+}
+
+void MusicBridge::requestQqLikedSongsSync(const QString &uin)
+{
+    if (m_qqCookie.isEmpty() || uin.isEmpty()) return;
+    QUrl url(QStringLiteral("http://127.0.0.1:") + QString::number(m_qqPort)
+             + QStringLiteral("/user/getUserLikedSongs"));
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("uin"), uin);
+    query.addQueryItem(QStringLiteral("offset"), QStringLiteral("0"));
+    query.addQueryItem(QStringLiteral("limit"), QStringLiteral("300"));
+    url.setQuery(query);
+    QNetworkRequest request(url);
+    request.setTransferTimeout(15000);
+    auto *reply = m_network.get(request);
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        const bool ok = reply->error() == QNetworkReply::NoError;
+        const QByteArray payload = reply->readAll();
+        reply->deleteLater();
+        if (!ok || payload.isEmpty()) return;
+        const QJsonObject root = QJsonDocument::fromJson(payload).object();
+        QJsonArray songlist = root.value(QStringLiteral("response")).toObject()
+            .value(QStringLiteral("data")).toObject().value(QStringLiteral("songlist")).toArray();
+        if (songlist.isEmpty()) {
+            const QJsonArray cdlist = root.value(QStringLiteral("response")).toObject()
+                .value(QStringLiteral("cdlist")).toArray();
+            if (!cdlist.isEmpty())
+                songlist = cdlist.first().toObject().value(QStringLiteral("songlist")).toArray();
+        }
+        if (songlist.isEmpty()) return;
+        QJsonArray parsed;
+        for (const QJsonValue &v : songlist) {
+            const QJsonObject item = v.toObject();
+            const QString mid = item.value(QStringLiteral("songmid")).toString(item.value(QStringLiteral("mid")).toString());
+            if (mid.isEmpty()) continue;
+            QStringList artists;
+            for (const QJsonValue &s : item.value(QStringLiteral("singer")).toArray())
+                artists << s.toObject().value(QStringLiteral("name")).toString();
+            const QString albumMid = item.value(QStringLiteral("albummid")).toString(
+                item.value(QStringLiteral("album")).toObject().value(QStringLiteral("mid")).toString());
+            QString cover;
+            if (!albumMid.isEmpty() && albumMid != QStringLiteral("00000000000000"))
+                cover = QStringLiteral("https://y.gtimg.cn/music/photo_new/T002R800x800M000") + albumMid + QStringLiteral(".jpg");
+            parsed.append(QJsonObject{
+                {"id", QStringLiteral("qq-") + mid},
+                {"platformId", mid},
+                {"songId", jsonInt64(item.value("songid")) > 0 ? jsonInt64(item.value("songid")) : jsonInt64(item.value("id"))},
+                {"name", item.value("songname").toString(item.value("name").toString())},
+                {"artist", artists.join(QStringLiteral(", "))},
+                {"cover", highResolutionCover(cover, "qq")},
+                {"duration", item.value("interval").toInt()},
+                {"source", QStringLiteral("qq")},
+                {"isLiked", true}
+            });
+        }
+        if (!parsed.isEmpty()) mergeSongsIntoFavorites(parsed);
     });
 }
 
@@ -3250,25 +3517,76 @@ void MusicBridge::completeNeteaseLogin(const QString &cookie)
     requestNeteaseAccount();
 }
 
-void MusicBridge::requestNeteaseAccount()
+void MusicBridge::requestNeteaseAccount(bool silent)
 {
     QNetworkRequest request{localApiUrl(QStringLiteral("/user/account"))};
+    request.setTransferTimeout(12000);
     auto *reply = m_network.get(request);
-    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, silent] {
+        const bool ok = reply->error() == QNetworkReply::NoError;
         const QJsonObject profile = QJsonDocument::fromJson(reply->readAll()).object().value("profile").toObject();
         reply->deleteLater();
         const QString userId = QString::number(profile.value("userId").toInteger());
-        if (userId == "0") {
-            m_loginStatus = QStringLiteral("登录凭据未通过校验，请重新登录"); emit loginStateChanged(); return;
+        if (!ok || userId == "0") {
+            if (!silent) {
+                m_loginStatus = QStringLiteral("登录凭据未通过校验，请重新登录");
+                emit loginStateChanged();
+            }
+            return;
         }
-        QJsonObject account{{"userId", userId}, {"nickname", profile.value("nickname")},
-                            {"avatarUrl", highResolutionCover(profile.value("avatarUrl").toString(), "netease")},
-                            {"platform", "netease"}};
-        m_accounts.insert("netease", account);
-        cacheAvatar(account.value("avatarUrl").toString(), QStringLiteral("netease"));
+        QJsonObject account = m_accounts.value(QStringLiteral("netease")).toObject();
+        account.insert(QStringLiteral("userId"), userId);
+        account.insert(QStringLiteral("nickname"), profile.value("nickname"));
+        account.insert(QStringLiteral("avatarUrl"), highResolutionCover(profile.value("avatarUrl").toString(), "netease"));
+        account.insert(QStringLiteral("platform"), QStringLiteral("netease"));
+        m_accounts.insert(QStringLiteral("netease"), account);
+        saveLegacyStorage();
+        cacheAvatar(account.value(QStringLiteral("avatarUrl")).toString(), QStringLiteral("netease"));
         emit accountChanged();
         requestNeteaseVipInfo(userId);
-        requestUserPlaylists(userId);
+        requestUserPlaylists(userId, silent);
+        requestNeteaseLikeList(userId);
+    });
+}
+
+void MusicBridge::requestNeteaseLikeList(const QString &userId)
+{
+    if (m_cookie.isEmpty() || userId.isEmpty()) return;
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("uid"), userId);
+    QNetworkRequest request{localApiUrl(QStringLiteral("/likelist"), query)};
+    request.setTransferTimeout(12000);
+    auto *reply = m_network.get(request);
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        const bool ok = reply->error() == QNetworkReply::NoError;
+        const QJsonObject root = QJsonDocument::fromJson(reply->readAll()).object();
+        reply->deleteLater();
+        if (!ok) return;
+        const QJsonArray ids = root.value(QStringLiteral("ids")).toArray();
+        if (ids.isEmpty()) return;
+        bool changed = false;
+        for (const QJsonValue &idVal : ids) {
+            const qint64 num = idVal.toInteger();
+            if (num <= 0) continue;
+            const QString idStr = QString::number(num);
+            const QString key = QStringLiteral("netease-") + idStr;
+            if (!m_favorites.contains(key)) {
+                m_favorites.insert(key, QJsonObject{
+                    {"id", key}, {"platformId", idStr}, {"source", QStringLiteral("netease")}, {"isLiked", true}
+                });
+                changed = true;
+            }
+        }
+        if (changed) {
+            applyFavoriteStates(m_songs);
+            applyFavoriteStates(m_queue);
+            if (songIsFavorite(m_current)) m_current.insert(QStringLiteral("isLiked"), true);
+            saveLegacyStorage();
+            emit favoritesChanged();
+            emit songsChanged();
+            emit queueChanged();
+            emit currentSongChanged();
+        }
     });
 }
 
@@ -3826,24 +4144,88 @@ void MusicBridge::toggle_like(const QString &songId)
     target.insert(QStringLiteral("isLiked"), !liked);
     if (liked) m_favorites.remove(songId);
     else m_favorites.insert(songId, target);
+    m_playlistCache.clear();
     saveLegacyStorage();
     emit favoritesChanged(); emit songsChanged(); emit queueChanged();
     emit localSongsChanged(); emit currentSongChanged();
 
+    const bool nowLiked = !liked;
     const QString source = target.value(QStringLiteral("source")).toString();
-    if (!m_cookie.isEmpty() && source == QStringLiteral("netease")) {
-        const QString platformId = target.value(QStringLiteral("platformId")).toString();
+    const QString platformId = target.value(QStringLiteral("platformId")).toVariant().toString();
+    if (source == QStringLiteral("netease")) {
+        if (m_cookie.isEmpty()) {
+            show_toast(nowLiked ? QStringLiteral("已保存到本地收藏（登录网易云后可同步云端）")
+                                : QStringLiteral("已取消本地收藏"));
+            return;
+        }
         bool ok = false;
         const qint64 numericId = platformId.toLongLong(&ok);
         if (ok && numericId > 0) {
             QUrlQuery query;
-            query.addQueryItem("id", platformId);
-            query.addQueryItem("like", liked ? QStringLiteral("false") : QStringLiteral("true"));
-            auto *reply = m_network.get(QNetworkRequest(localApiUrl(QStringLiteral("/like"), query)));
-            connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
+            query.addQueryItem(QStringLiteral("id"), platformId);
+            query.addQueryItem(QStringLiteral("like"), nowLiked ? QStringLiteral("true") : QStringLiteral("false"));
+            QNetworkRequest req{localApiUrl(QStringLiteral("/like"), query)};
+            req.setTransferTimeout(12000);
+            auto *reply = m_network.get(req);
+            connect(reply, &QNetworkReply::finished, this, [this, reply, nowLiked] {
+                const bool netOk = reply->error() == QNetworkReply::NoError;
+                const QJsonObject res = QJsonDocument::fromJson(reply->readAll()).object();
+                reply->deleteLater();
+                const int code = res.value(QStringLiteral("code")).toInt(-1);
+                if (netOk && code == 200) {
+                    show_toast(nowLiked ? QStringLiteral("已收藏到网易云「我喜欢的音乐」")
+                                        : QStringLiteral("已从网易云「我喜欢的音乐」取消收藏"));
+                    const QString uid = m_accounts.value(QStringLiteral("netease")).toObject()
+                        .value(QStringLiteral("userId")).toString();
+                    if (!uid.isEmpty()) requestUserPlaylists(uid, true);
+                } else {
+                    show_toast(nowLiked ? QStringLiteral("已更新本地收藏（网易云云端同步失败，请检查登录状态）")
+                                        : QStringLiteral("已取消本地收藏（网易云云端同步失败）"));
+                }
+            });
         }
     } else if (source == QStringLiteral("qq")) {
-        show_toast(QStringLiteral("已保存到本地收藏；当前平台不支持从此客户端写入云端喜欢列表"));
+        if (m_qqCookie.isEmpty()) {
+            show_toast(nowLiked ? QStringLiteral("已保存到本地收藏（登录 QQ 音乐后可同步云端）")
+                                : QStringLiteral("已取消本地收藏"));
+            return;
+        }
+        if (!ensureSidecarAlive()) {
+            show_toast(nowLiked ? QStringLiteral("已保存到本地收藏；本地音乐服务启动中，稍后可重试云端同步")
+                                : QStringLiteral("已取消本地收藏；本地音乐服务启动中"));
+            return;
+        }
+        QUrl url(QStringLiteral("http://127.0.0.1:") + QString::number(m_qqPort)
+                 + QStringLiteral("/__beta_qq_like"));
+        QUrlQuery query;
+        query.addQueryItem(QStringLiteral("songmid"), platformId);
+        const qint64 qqSongId = jsonInt64(target.value(QStringLiteral("songId")));
+        if (qqSongId > 0) query.addQueryItem(QStringLiteral("songid"), QString::number(qqSongId));
+        query.addQueryItem(QStringLiteral("like"), nowLiked ? QStringLiteral("true") : QStringLiteral("false"));
+        url.setQuery(query);
+        QNetworkRequest req(url);
+        req.setTransferTimeout(12000);
+        auto *reply = m_network.get(req);
+        connect(reply, &QNetworkReply::finished, this, [this, reply, nowLiked] {
+            const bool netOk = reply->error() == QNetworkReply::NoError;
+            const QJsonObject res = QJsonDocument::fromJson(reply->readAll()).object();
+            reply->deleteLater();
+            if (netOk && res.value(QStringLiteral("ok")).toBool()) {
+                show_toast(nowLiked ? QStringLiteral("已收藏到 QQ 音乐「我喜欢」")
+                                    : QStringLiteral("已从 QQ 音乐「我喜欢」取消收藏"));
+                const QString uin = m_accounts.value(QStringLiteral("qq")).toObject()
+                    .value(QStringLiteral("userId")).toString();
+                if (!uin.isEmpty()) requestQqUserPlaylists(uin, true);
+            } else {
+                const QString msg = res.value(QStringLiteral("message")).toString();
+                show_toast(msg.isEmpty()
+                    ? QStringLiteral("已更新本地收藏（QQ 音乐云端同步失败，请重新登录后重试）")
+                    : QStringLiteral("已更新本地收藏（%1）").arg(msg));
+            }
+        });
+    } else {
+        show_toast(nowLiked ? QStringLiteral("已收藏到本地喜欢列表")
+                            : QStringLiteral("已取消收藏"));
     }
 }
 void MusicBridge::import_local_files()

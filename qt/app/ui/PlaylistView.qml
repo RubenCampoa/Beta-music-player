@@ -207,6 +207,7 @@ Item {
                     Head { text: "标题"; Layout.fillWidth: true }
                     Head { text: "歌手"; Layout.preferredWidth: 150 }
                     Head { text: "专辑"; Layout.preferredWidth: 170 }
+                    Head { text: "喜欢"; Layout.preferredWidth: 42; horizontalAlignment: Text.AlignHCenter }
                     Head { text: "时长"; Layout.preferredWidth: 54; horizontalAlignment: Text.AlignRight }
                 }
             }
@@ -239,6 +240,15 @@ Item {
                 anchors.bottom: parent.bottom
                 height: 1
                 color: songRow.isLast ? "#141f2937" : "#0d1f2937"
+            }
+
+            MouseArea {
+                id: hit
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                preventStealing: false
+                onClicked: bridge.play(songRow.index)
             }
 
             RowLayout {
@@ -285,16 +295,32 @@ Item {
                 }
                 Text { text: songRow.item.artist || ""; color: "#697486"; font.pixelSize: 11; Layout.preferredWidth: 150; elide: Text.ElideRight }
                 Text { text: songRow.item.album || ""; color: "#929aa7"; font.pixelSize: 11; Layout.preferredWidth: 170; elide: Text.ElideRight }
+                Item {
+                    Layout.preferredWidth: 42
+                    Layout.preferredHeight: 32
+                    readonly property bool liked: songRow.item.isLiked === true
+                    Text {
+                        anchors.centerIn: parent
+                        text: parent.liked ? "♥" : "♡"
+                        color: parent.liked ? "#e11d48" : (likeHit.containsMouse ? "#e11d48" : "#a1a8b4")
+                        opacity: parent.liked || hit.containsMouse || likeHit.containsMouse ? 1.0 : 0.35
+                        font.pixelSize: 15
+                        scale: likeHit.pressed ? 0.85 : (likeHit.containsMouse ? 1.15 : 1.0)
+                        Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutBack } }
+                        Behavior on opacity { NumberAnimation { duration: 140 } }
+                    }
+                    MouseArea {
+                        id: likeHit
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: function(mouse) {
+                            mouse.accepted = true
+                            if (songRow.item.id) bridge.toggle_like(songRow.item.id)
+                        }
+                    }
+                }
                 Text { text: root.duration(songRow.item.duration); color: "#929aa7"; font.pixelSize: 11; Layout.preferredWidth: 54; horizontalAlignment: Text.AlignRight }
-            }
-
-            MouseArea {
-                id: hit
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                preventStealing: false
-                onClicked: bridge.play(songRow.index)
             }
         }
 

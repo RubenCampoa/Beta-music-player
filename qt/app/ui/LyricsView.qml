@@ -34,14 +34,16 @@ Item {
     function blurPx(dist) {
         if (!root.lyricBlur || dist === 0) return 0
         var d = Math.abs(dist)
-        return Math.min(0.5 + d, 4.5)
+        // 更柔和的磨砂玻璃景深：临近行约 3.3px，远处逐级加深至 7.2px，与背景柔和融合
+        return Math.min(1.4 + d * 1.9, 7.2)
     }
 
     function lineOpacity(dist, isPrelude) {
         if (!root.lyricFade || !root.lyricAnimation) return 1.0
         var d = Math.abs(dist)
-        if (d <= 1) return 1.0
-        return Math.max(1.0 - 0.4 * (d - 1), 0.0)
+        if (d === 0) return 1.0
+        if (d === 1) return 0.86
+        return Math.max(0.86 - 0.24 * (d - 1), 0.0)
     }
 
     function staggerDelay(signedOffset) {
@@ -49,11 +51,13 @@ Item {
             return 0
         var direction = root.scrollDirection >= 0 ? 1 : -1
         var clamped = Math.max(-4, Math.min(4, signedOffset))
-        return (clamped * direction + 4) * 50
+        // 46ms 逐行波浪错峰：驱动弹簧依次启动，形成行间柔和拉伸与果冻回弹涟漪
+        return (clamped * direction + 4) * 46
     }
     property int scrollDirection: 1
     property int previousActiveIndex: -1
     property int focusIndex: -1
+    property bool springRunning: false
 
     // --- 布局状态（refined-now-playing-netease 动态舒适行距）---
     readonly property real dualFontSize: root.fontSize === "large" ? 40 : (viewport.width < 550 ? 30 : 34)
@@ -92,8 +96,16 @@ Item {
         root.previousActiveIndex = root.focusIndex
         root.scrollDirection = root.focusIndex < 0 || nextFocus >= root.focusIndex ? 1 : -1
         root.focusIndex = nextFocus
-        if (root.activeView)
-            root.scheduleRelayout(true, true)
+        if (root.activeView) {
+            if (root.layoutReady && !root.modeTransitioning) {
+                // 正常切行直接同步触发重排，消除 16ms Timer 抖动与延迟
+                relayoutTimer.stop()
+                root.animateLayout = true
+                root.relayout()
+            } else {
+                root.scheduleRelayout(true, true)
+            }
+        }
     }
 
     function scheduleRelayout(animate, preserveVisibility) {
@@ -145,32 +157,56 @@ Item {
         root.relayoutAttempts = 0
 
         var tops = []
-        // The reference packs lines using their scaled visual heights.
-        tops[current] = viewH * 0.5 - heights[current] / 2
+        // 参考 YAQMC / Apple Music：当前行锚定在视口约 42% 位置，下方留出更多即将演唱的歌词预览
+        var anchorRatio = root.pureMode ? 0.44 : 0.42
+        tops[current] = viewH * anchorRatio - heights[current] / 2
         for (i = current - 1; i >= 0; --i)
             tops[i] = tops[i + 1] - heights[i] * scales[i] - space
         for (i = current + 1; i < n; ++i)
             tops[i] = tops[i - 1] + heights[i - 1] * scales[i - 1] + space
 
+        var shouldSpring = root.layoutReady && root.animateLayout && root.lyricAnimation
+        var anyAnimated = false
         for (i = 0; i < n; ++i) {
             var item = lineRepeater.itemAt(i)
             var dist = Math.abs(i - current)
             item.lineIndex = i
             item.distance = dist
-            // Set the delay before changing any animated target so every
-            // Behavior observes the delay belonging to this transition.
-            item.staggerMs = root.staggerDelay(i - current)
+            var delay = shouldSpring ? root.staggerDelay(i - current) : 0
+            item.staggerMs = delay
             item.targetY = tops[i]
             item.targetScale = scales[i]
             item.targetBlur = isPrelude && i === 0 ? 0 : root.blurPx(dist)
             item.targetOpacity = root.lineOpacity(dist, isPrelude)
+
+            var visibleOrIncoming = item.nearViewport || (tops[i] + heights[i] > -heights[i] && tops[i] < viewH + heights[i])
+            if (shouldSpring && visibleOrIncoming) {
+                item.springDelayMs = delay
+                item.pendingTargetY = tops[i]
+                item.pendingTargetScale = scales[i]
+                if (delay <= 0) {
+                    item.activeTargetY = tops[i]
+                    item.activeTargetScale = scales[i]
+                }
+                anyAnimated = true
+            } else {
+                item.springDelayMs = 0
+                item.pendingTargetY = tops[i]
+                item.pendingTargetScale = scales[i]
+                item.activeTargetY = tops[i]
+                item.activeTargetScale = scales[i]
+                item.vy = 0
+                item.vScale = 0
+                item.y = tops[i]
+                item.scale = scales[i]
+            }
         }
+        if (anyAnimated) root.springRunning = true
         root.firstLineTopY = tops[0]
         root.layoutReady = true
         root.lastHeights = heights
-        // The next tween frame is already a stabilisation pass. Only perform
-        // delayed verification after the mode transition has settled.
-        if (!root.modeTransitioning && root.stabilizePasses < 2)
+        // 仅在非动画重排（初始化/切歌/窗口缩放）后做高度收敛复检，避免正常切行帧额外遍历。
+        if (!root.animateLayout && !root.modeTransitioning && root.stabilizePasses < 2)
             Qt.callLater(root.verifyLayout)
     }
 
@@ -295,17 +331,86 @@ Item {
         onTriggered: root.relayout()
     }
 
-    Timer {
-        id: karaokeTimer
-        // Match the reference renderer's 30 fps word-mask cadence: smooth
-        // enough for a moving highlight without paying for a 60 fps QML pass.
-        interval: 33
-        repeat: true
+    // 统一 VSync 阻尼弹簧物理引擎（参考 YAQMC / AMLL）：
+    // 保留实时速度惯性，连切多行不中断不卡顿，自带柔和果冻过冲回弹；全部静止后自动休眠零占用。
+    FrameAnimation {
+        id: springEngine
+        running: root.visible && root.activeView && root.springRunning
+        onTriggered: {
+            var dt = Math.min(frameTime, 0.034)
+            var dtMs = dt * 1000.0
+            // 欠阻尼果冻参数：stiffness=126, damping=14.6 (ζ≈0.65，约 6.5% 柔和弹性回弹，舒缓不傻快)
+            var kY = 126.0
+            var cY = 14.6
+            var kS = 150.0
+            var cS = 15.2
+            var steps = Math.max(1, Math.ceil(dt / 0.008))
+            var subDt = dt / steps
+            var n = lineRepeater.count
+            var stillMoving = false
+
+            for (var i = 0; i < n; ++i) {
+                var item = lineRepeater.itemAt(i)
+                if (!item) continue
+                if (item.springDelayMs > 0) {
+                    item.springDelayMs = Math.max(0, item.springDelayMs - dtMs)
+                    if (item.springDelayMs <= 0) {
+                        item.activeTargetY = item.pendingTargetY
+                        item.activeTargetScale = item.pendingTargetScale
+                    }
+                    stillMoving = true
+                }
+                var dy = item.activeTargetY - item.y
+                var ds = item.activeTargetScale - item.scale
+                if (Math.abs(dy) < 0.06 && Math.abs(item.vy) < 0.4
+                        && Math.abs(ds) < 0.0004 && Math.abs(item.vScale) < 0.002) {
+                    if (item.springDelayMs <= 0) {
+                        item.y = item.activeTargetY
+                        item.scale = item.activeTargetScale
+                        item.vy = 0
+                        item.vScale = 0
+                    }
+                    continue
+                }
+                var curY = item.y
+                var curVy = item.vy
+                var curS = item.scale
+                var curVs = item.vScale
+                var ty = item.activeTargetY
+                var ts = item.activeTargetScale
+                for (var s = 0; s < steps; ++s) {
+                    var ay = (ty - curY) * kY - curVy * cY
+                    curVy += ay * subDt
+                    curY += curVy * subDt
+
+                    var asVal = (ts - curS) * kS - curVs * cS
+                    curVs += asVal * subDt
+                    curS += curVs * subDt
+                }
+                item.y = curY
+                item.vy = curVy
+                item.scale = curS
+                item.vScale = curVs
+                stillMoving = true
+            }
+            if (!stillMoving) root.springRunning = false
+        }
+    }
+
+    // VSync 锁帧逐字时钟（60/120/144Hz 原生同步），消除 33ms Timer 抖动，同时平滑锁相到音频位置。
+    FrameAnimation {
+        id: karaokeClock
         running: root.visible && root.activeView && root.enableKaraoke && bridge.isPlaying
         onTriggered: {
+            var dtMs = Math.min(frameTime * 1000.0, 50.0)
             var target = bridge.positionMs + root.effectiveLyricOffsetMs
-            var delta = target - root.karaokeClockMs
-            root.karaokeClockMs = Math.abs(delta) > 500 ? target : root.karaokeClockMs + delta * 0.5
+            var predicted = root.karaokeClockMs + dtMs
+            var err = target - predicted
+            if (Math.abs(err) > 260) {
+                root.karaokeClockMs = target
+            } else {
+                root.karaokeClockMs = predicted + err * 0.14
+            }
         }
     }
 
@@ -331,6 +436,14 @@ Item {
                     property real targetBlur: 0
                     property real targetOpacity: 1
                     property int staggerMs: 0
+                    // 阻尼弹簧内部状态（由 springEngine 统一驱动）
+                    property real pendingTargetY: 0
+                    property real pendingTargetScale: 1
+                    property real activeTargetY: 0
+                    property real activeTargetScale: 1
+                    property real springDelayMs: 0
+                    property real vy: 0
+                    property real vScale: 0
 
                     readonly property bool active: root.activeIndex >= 0 && lineIndex === root.activeIndex
                     readonly property bool past: root.activeIndex >= 0 && lineIndex < root.activeIndex
@@ -389,8 +502,7 @@ Item {
                         if (Math.abs(height - prev) > 1.5)
                             root.scheduleRelayout(root.animateLayout, true)
                     }
-                    y: targetY
-                    scale: targetScale
+                    // y 与 scale 由统一阻尼弹簧引擎 springEngine 连续积分驱动，此处不再挂固定时长 Behavior。
                     opacity: root.layoutReady ? (opacityValue * hoverBoost * edgeFade) : 0
                     visible: nearViewport
                     // Dual-column lyrics share a fixed left edge. Scaling from
@@ -398,39 +510,12 @@ Item {
                     // visually form a diagonal staircase.
                     transformOrigin: root.pureMode ? Item.Center : Item.Left
 
-                    // The original animates transform/filter/opacity for 500ms.
-                    // Each line is delayed by its signed distance so the column
-                    // follows the playback direction as a soft travelling wave.
-                    Behavior on y {
-                        enabled: root.layoutReady && root.animateLayout && root.lyricAnimation
-                                 && lineItem.nearViewport
-                        SequentialAnimation {
-                            PauseAnimation { duration: lineItem.staggerMs }
-                            NumberAnimation {
-                                duration: 500
-                                easing.type: Easing.BezierSpline
-                                easing.bezierCurve: [0.18, 0.77, 0.58, 0.99, 1.0, 1.0]
-                            }
-                        }
-                    }
-                    Behavior on scale {
-                        enabled: root.layoutReady && root.animateLayout && root.lyricAnimation
-                                 && lineItem.nearViewport
-                        SequentialAnimation {
-                            PauseAnimation { duration: lineItem.staggerMs }
-                            NumberAnimation {
-                                duration: 500
-                                easing.type: Easing.BezierSpline
-                                easing.bezierCurve: [0.18, 0.77, 0.58, 0.99, 1.0, 1.0]
-                            }
-                        }
-                    }
                     Behavior on blurValue {
                         enabled: root.layoutReady && root.animateLayout && root.lyricAnimation
                                  && lineItem.nearViewport
                         SequentialAnimation {
                             PauseAnimation { duration: lineItem.staggerMs }
-                            NumberAnimation { duration: 500; easing.type: Easing.InOutQuad }
+                            NumberAnimation { duration: 640; easing.type: Easing.OutCubic }
                         }
                     }
                     Behavior on opacityValue {
@@ -438,7 +523,7 @@ Item {
                                  && lineItem.nearViewport
                         SequentialAnimation {
                             PauseAnimation { duration: lineItem.staggerMs }
-                            NumberAnimation { duration: 500; easing.type: Easing.InOutQuad }
+                            NumberAnimation { duration: 620; easing.type: Easing.OutCubic }
                         }
                     }
 
@@ -447,15 +532,16 @@ Item {
                         y: 4
                         x: 16 + 8 * root.modeProgress
                         width: parent.width - 32 - 16 * root.modeProgress
-                        spacing: 7
+                        spacing: 5
+                        // 磨砂玻璃景深模糊：跟随 blurValue 平滑淡入/淡出，blurMax: 24 呈现奶油般柔焦玻璃质感
                         layer.enabled: root.lyricBlur && lineItem.nearViewport
-                                       && lineItem.distance > 0 && lineItem.distance <= 3
+                                       && lineItem.blurValue > 0.08
                                        && lineItem.opacity > 0.01
                         layer.smooth: true
                         layer.effect: MultiEffect {
                             blurEnabled: root.lyricBlur
-                            blurMax: 32
-                            blur: Math.min(1.0, lineItem.blurValue / 32.0)
+                            blurMax: 24
+                            blur: Math.min(1.0, lineItem.blurValue / 24.0)
                         }
 
                 Item {
@@ -463,9 +549,7 @@ Item {
                     visible: !lineItem.hasWords
                     height: visible ? Math.ceil(plainLine.implicitHeight) : 0
 
-                    // Pre-warm glow nodes for adjacent plain-text lines. The
-                    // shader nodes stay hidden until active, so a line change
-                    // no longer has to compile/create both bloom passes.
+                    // 克制的玻璃通透柔光（不发死白刺眼）
                     Loader {
                         x: plainLine.x
                         width: plainLine.width
@@ -475,52 +559,25 @@ Item {
                         sourceComponent: Component {
                             Text {
                                 anchors.fill: parent
-                                visible: lineItem.active
                                 text: plainLine.text
                                 font: plainLine.font
                                 horizontalAlignment: plainLine.horizontalAlignment
                                 wrapMode: Text.WrapAtWordBoundaryOrAnywhere
                                 color: "#ffffff"
-                                opacity: 0.70
-                                layer.enabled: visible
-                                layer.smooth: true
-                                layer.effect: MultiEffect {
-                                    blurEnabled: true
-                                    blurMax: 40
-                                    blur: 0.65
-                                }
-                            }
-                        }
-                    }
-
-                    Loader {
-                        x: plainLine.x
-                        width: plainLine.width
-                        height: parent.height
-                        active: !lineItem.hasWordData && root.lyricGlow
-                                && lineItem.nearViewport && lineItem.distance <= 2
-                        sourceComponent: Component {
-                            Text {
-                                anchors.fill: parent
-                                visible: lineItem.active
-                                text: plainLine.text
-                                font: plainLine.font
-                                horizontalAlignment: plainLine.horizontalAlignment
-                                wrapMode: Text.WrapAtWordBoundaryOrAnywhere
-                                color: "#ffffff"
-                                opacity: 0.95
-                                layer.enabled: visible
+                                opacity: lineItem.active ? 0.34 : 0.0
+                                Behavior on opacity { NumberAnimation { duration: 420; easing.type: Easing.OutCubic } }
+                                layer.enabled: opacity > 0.02
                                 layer.smooth: true
                                 layer.effect: MultiEffect {
                                     blurEnabled: true
                                     blurMax: 18
-                                    blur: 0.40
+                                    blur: 0.48
                                 }
                             }
                         }
                     }
 
-                    // 3. 前景清晰加粗文字
+                    // 玻璃质感主体文字：非激活行通透半透明（0.34），激活行清透微亮（0.95）
                     Text {
                         id: plainLine
                         readonly property real centeredWidth: Math.min(parent.width, Math.ceil(implicitWidth) + 8)
@@ -528,7 +585,8 @@ Item {
                         x: Math.max(0, (parent.width - width) / 2)
                         text: lineItem.lineData.text || ""
                         color: "#ffffff"
-                        opacity: lineItem.active ? 1.0 : 0.4
+                        opacity: lineItem.active ? 0.95 : 0.34
+                        Behavior on opacity { NumberAnimation { duration: 420; easing.type: Easing.OutCubic } }
                         font.family: root.fontFamily
                         font.pixelSize: root.baseFontSize
                         font.weight: Font.ExtraBold
@@ -548,92 +606,117 @@ Item {
                     spacing: 0
                     clip: false
 
+                    property real smoothWavePos: -0.25
+                    property real computedRowCount: 1.0
+                    // 约 88px（约 2 个字宽）的柔边海浪过渡带，还原图中的丝滑玻璃渐变前沿
+                    readonly property real waveFeather: Math.min(0.26, Math.max(0.10, 88.0 / Math.max(160, karaokeFlow.width)))
+
+                    function computeTargetWavePos(nowMs) {
+                        var count = wordRepeater.count
+                        var flowW = Math.max(1, karaokeFlow.width)
+                        if (count <= 0) return -waveFeather
+                        var firstItem = wordRepeater.itemAt(0)
+                        var rowH = Math.max(12, firstItem ? firstItem.height : root.baseFontSize * 1.25)
+                        var rows = Math.max(1, Math.round(karaokeFlow.height / rowH))
+                        computedRowCount = rows
+
+                        var firstStart = firstItem ? firstItem.startMs : 0
+                        if (nowMs <= firstStart) {
+                            return -waveFeather * 0.65
+                        }
+
+                        var lastCompletedPos = -waveFeather * 0.65
+                        var lastEndMs = firstStart
+                        for (var i = 0; i < count; ++i) {
+                            var w = wordRepeater.itemAt(i)
+                            if (!w) continue
+                            var s = w.startMs
+                            var d = Math.max(40, w.durationMs)
+                            var e = s + d
+                            var r = Math.min(rows - 1, Math.max(0, Math.floor((w.y + w.height * 0.5) / rowH)))
+                            var x0 = Math.max(0.0, Math.min(1.0, w.x / flowW))
+                            var x1 = Math.max(x0, Math.min(1.0, (w.x + w.width) / flowW))
+                            var posStart = r + x0
+                            var posEnd = r + x1
+
+                            if (nowMs < s) {
+                                var gap = Math.max(1, s - lastEndMs)
+                                var gapRatio = Math.max(0, Math.min(1, (nowMs - lastEndMs) / gap))
+                                return lastCompletedPos + (posStart - lastCompletedPos) * gapRatio
+                            }
+                            if (nowMs <= e) {
+                                var p = (nowMs - s) / d
+                                return posStart + (posEnd - posStart) * p
+                            }
+                            lastCompletedPos = posEnd
+                            lastEndMs = e
+                        }
+                        var tailProgress = Math.min(1.0, (nowMs - lastEndMs) / 180.0)
+                        return lastCompletedPos + waveFeather * 0.75 * tailProgress
+                    }
+
+                    onVisibleChanged: {
+                        if (visible) {
+                            smoothWavePos = computeTargetWavePos(root.karaokeClockMs)
+                        }
+                    }
+
+                    Connections {
+                        target: root
+                        function onKaraokeClockMsChanged() {
+                            if (lineItem.hasWords && !bridge.isPlaying)
+                                karaokeFlow.smoothWavePos = karaokeFlow.computeTargetWavePos(root.karaokeClockMs)
+                        }
+                    }
+
+                    FrameAnimation {
+                        running: root.visible && root.activeView && lineItem.hasWords && bridge.isPlaying
+                        onTriggered: {
+                            var dt = Math.min(frameTime, 0.05)
+                            var target = karaokeFlow.computeTargetWavePos(root.karaokeClockMs)
+                            var diff = target - karaokeFlow.smoothWavePos
+                            if (Math.abs(diff) > 0.45) {
+                                karaokeFlow.smoothWavePos = target
+                            } else {
+                                karaokeFlow.smoothWavePos += diff * Math.min(1.0, dt * 18.0)
+                            }
+                        }
+                    }
+
+                    // 单 Pass 液态玻璃海浪着色器：必须声明 property variant source 接收离屏图层纹理
+                    layer.enabled: lineItem.hasWords
+                    layer.smooth: true
+                    layer.effect: ShaderEffect {
+                        property variant source
+                        property real rowCount: karaokeFlow.computedRowCount
+                        property real wavePos: karaokeFlow.smoothWavePos
+                        property real feather: karaokeFlow.waveFeather
+                        property real unlitAlpha: 0.30
+                        property real litAlpha: 0.98
+                        property real glowStrength: root.lyricGlow ? 0.36 : 0.0
+                        fragmentShader: Qt.resolvedUrl("KaraokeWave.frag.qsb")
+                    }
+
                     Repeater {
+                        id: wordRepeater
                         model: lineItem.displayWords
                         delegate: Item {
                             id: wordItem
                             property var wordData: modelData
                             property real startMs: root.normalizedWordStartMs(lineItem.lineData, wordData)
                             property real durationMs: Math.max(50, Number(wordData.duration || 0.25) * 1000)
-                            property real rawProgress: Math.max(0, Math.min(1, (root.karaokeClockMs - startMs) / durationMs))
-                            property real reveal: rawProgress >= 1 ? 1 : Math.sin(rawProgress * Math.PI / 2)
-                            readonly property bool isFloat: root.karaokeAnimation !== "slide"
-                            property real floatY: -3.5 * Math.sin(rawProgress * Math.PI / 2)
-                            property real floatOpacity: 0.38 + 0.62 * rawProgress
                             width: Math.ceil(baseWord.implicitWidth)
                             height: Math.ceil(baseWord.implicitHeight)
 
-                            // 基准（未唱）文字：float 模式随进度自然上浮并提亮
+                            // 纯白基准文字，由整行 KaraokeWave 着色器统一赋予磨砂玻璃半透明与海浪扫光
                             Text {
                                 id: baseWord
-                                y: wordItem.isFloat ? wordItem.floatY : 0
                                 text: wordItem.wordData.text || ""
                                 color: "#ffffff"
-                                opacity: wordItem.isFloat ? wordItem.floatOpacity : 0.40
                                 font.family: root.fontFamily
                                 font.pixelSize: root.baseFontSize
                                 font.weight: Font.ExtraBold
                                 font.letterSpacing: -0.02 * font.pixelSize
-                            }
-
-                            // float 模式：已唱文字背后的柔和弥散光晕
-                            Text {
-                                visible: wordItem.isFloat && root.lyricGlow && wordItem.rawProgress > 0
-                                y: wordItem.floatY
-                                text: wordItem.wordData.text || ""
-                                color: "#ffffff"
-                                opacity: 0.65 * wordItem.rawProgress
-                                font: baseWord.font
-                                layer.enabled: visible
-                                layer.smooth: true
-                                layer.effect: MultiEffect {
-                                    blurEnabled: true
-                                    blurMax: 24
-                                    blur: 0.6
-                                }
-                            }
-
-                            // slide 模式：遮罩逐字点亮（含光晕与阴影）
-                            Item {
-                                visible: !wordItem.isFloat
-                                x: 0
-                                width: parent.width * wordItem.reveal
-                                height: parent.height
-                                clip: true
-                                Text {
-                                    width: wordItem.width
-                                    height: parent.height
-                                    visible: root.lyricGlow && wordItem.reveal > 0
-                                    text: wordItem.wordData.text || ""
-                                    color: "#ffffffff"
-                                    opacity: 0.65
-                                    font: baseWord.font
-                                    layer.enabled: visible
-                                    layer.smooth: true
-                                    layer.effect: MultiEffect {
-                                        blurEnabled: true
-                                        blurMax: 24
-                                        blur: 0.55
-                                    }
-                                }
-                                Text {
-                                    id: litWord
-                                    width: wordItem.width
-                                    height: parent.height
-                                    text: wordItem.wordData.text || ""
-                                    color: "#ffffff"
-                                    font: baseWord.font
-                                    layer.enabled: root.lyricGlow && wordItem.reveal > 0
-                                    layer.smooth: true
-                                    layer.effect: MultiEffect {
-                                        shadowEnabled: true
-                                        shadowColor: "#ffffffff"
-                                        shadowBlur: 0.68
-                                        shadowHorizontalOffset: 0
-                                        shadowVerticalOffset: 0
-                                        blurMax: 32
-                                    }
-                                }
                             }
                         }
                     }
@@ -647,7 +730,8 @@ Item {
                     visible: (lineItem.lineData.translation || "") !== ""
                     text: lineItem.lineData.translation || ""
                     color: "#ffffff"
-                    opacity: lineItem.active ? 0.8 : 0.4
+                    opacity: lineItem.active ? 0.62 : 0.30
+                    Behavior on opacity { NumberAnimation { duration: 420; easing.type: Easing.OutCubic } }
                     font.family: root.fontFamily
                     readonly property real dualTranslationSize: root.fontSize === "large" ? 24 : 20
                     font.pixelSize: dualTranslationSize + (28 - dualTranslationSize) * root.modeProgress

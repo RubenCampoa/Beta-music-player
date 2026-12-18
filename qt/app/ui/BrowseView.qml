@@ -477,6 +477,14 @@ ScrollView {
         Behavior on color { ColorAnimation { duration: 150 } }
         Behavior on border.color { ColorAnimation { duration: 150 } }
 
+        MouseArea {
+            id: mouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: card.clicked()
+        }
+
         RowLayout {
             anchors.fill: parent
             anchors.leftMargin: 12
@@ -570,14 +578,32 @@ ScrollView {
                 Layout.preferredWidth: 38
                 horizontalAlignment: Text.AlignRight
             }
-        }
 
-        MouseArea {
-            id: mouse
-            anchors.fill: parent
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            onClicked: card.clicked()
+            Item {
+                Layout.preferredWidth: 28
+                Layout.preferredHeight: 28
+                readonly property bool liked: card.song.isLiked === true
+                Text {
+                    anchors.centerIn: parent
+                    text: parent.liked ? "♥" : "♡"
+                    color: parent.liked ? "#e11d48" : (browseLikeMouse.containsMouse ? "#e11d48" : "#9aa3b2")
+                    opacity: parent.liked || mouse.containsMouse || browseLikeMouse.containsMouse ? 1.0 : 0.0
+                    font.pixelSize: 15
+                    scale: browseLikeMouse.pressed ? 0.85 : (browseLikeMouse.containsMouse ? 1.15 : 1.0)
+                    Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutBack } }
+                    Behavior on opacity { NumberAnimation { duration: 140 } }
+                }
+                MouseArea {
+                    id: browseLikeMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: function(ev) {
+                        ev.accepted = true
+                        if (card.song.id) bridge.toggle_like(card.song.id)
+                    }
+                }
+            }
         }
     }
 }

@@ -1,5 +1,6 @@
 #include "SpatialAudioPlayer.h"
 
+#include <QFile>
 #include <QMediaDevices>
 #include <QMetaObject>
 
@@ -21,6 +22,17 @@
 
 namespace {
 constexpr float kPi = 3.14159265358979323846f;
+
+void spatialTrace(const QByteArray &message)
+{
+    const QString path = qEnvironmentVariable("BETA_STARTUP_TRACE");
+    if (path.isEmpty()) return;
+    QFile file(path);
+    if (file.open(QIODevice::WriteOnly | QIODevice::Append)) {
+        file.write(message + '\n');
+        file.flush();
+    }
+}
 
 inline float softLimit(float x)
 {
@@ -119,6 +131,18 @@ public:
         const bool shouldPlay = m_owner->m_desiredPlaying.load();
         if (shouldPlay) {
             m_sink->start(m_pullDevice.get());
+            if (m_sink->error() != QAudio::NoError || m_sink->state() == QAudio::StoppedState) {
+                spatialTrace(QByteArray("spatial:sink-start-failed err=")
+                             + QByteArray::number(int(m_sink->error()))
+                             + " state=" + QByteArray::number(int(m_sink->state())));
+                stopSink();
+                QMetaObject::invokeMethod(m_owner, [owner = m_owner, generation] {
+                    owner->activateFallbackOnMainThread(generation, owner->m_sourceUrl);
+                }, Qt::QueuedConnection);
+                return;
+            }
+            spatialTrace(QByteArray("spatial:sink-started rate=") + QByteArray::number(sampleRate)
+                         + " dev=" + activeDev.description().toUtf8());
         }
         m_owner->m_sinkActive.store(true);
 
@@ -135,6 +159,17 @@ public:
             m_sink->resume();
         } else if (m_sink->state() == QAudio::StoppedState) {
             m_sink->start(m_pullDevice.get());
+        }
+        if (m_sink->error() != QAudio::NoError || m_sink->state() == QAudio::StoppedState) {
+            spatialTrace(QByteArray("spatial:sink-play-failed err=")
+                         + QByteArray::number(int(m_sink->error())));
+            const uint64_t gen = m_owner ? m_owner->m_generation.load() : 0;
+            stopSink();
+            if (m_owner) {
+                QMetaObject::invokeMethod(m_owner, [owner = m_owner, gen] {
+                    owner->activateFallbackOnMainThread(gen, owner->m_sourceUrl);
+                }, Qt::QueuedConnection);
+            }
         }
     }
 
@@ -313,6 +348,14 @@ SpatialAudioPlayer::SpatialAudioPlayer(QObject *parent)
     m_outputWorker = new AudioOutputWorker(this);
     m_outputWorker->moveToThread(&m_audioThread);
     m_audioThread.start(QThread::TimeCriticalPriority);
+
+    connect(&m_mediaDevices, &QMediaDevices::audioOutputsChanged, this, [this] {
+        const QAudioDevice defaultDev = QMediaDevices::defaultAudioOutput();
+        if (!defaultDev.isNull() && defaultDev != m_device) {
+            spatialTrace(QByteArray("spatial:device-changed=") + defaultDev.description().toUtf8());
+            setAudioDevice(defaultDev);
+        }
+    });
 
     m_positionTimer.setInterval(40);
     connect(&m_positionTimer, &QTimer::timeout, this, [this] {
@@ -665,6 +708,7 @@ void SpatialAudioPlayer::workerLoop(uint64_t generation, const QUrl &url)
     ComPtr<IMFSourceReader> reader;
     HRESULT hr = MFCreateSourceReaderFromURL(wideSource.c_str(), attrs.Get(), &reader);
     if (FAILED(hr) || !reader) {
+        spatialTrace(QByteArray("spatial:mf-open-failed hr=0x") + QByteArray::number(quint32(hr), 16));
         cleanup();
         if (!m_stopRequested.load() && m_generation.load() == generation) {
             QMetaObject::invokeMethod(this, [this, generation, url] {
@@ -673,6 +717,7 @@ void SpatialAudioPlayer::workerLoop(uint64_t generation, const QUrl &url)
         }
         return;
     }
+    spatialTrace("spatial:mf-open-ok");
 
     reader->SetStreamSelection(DWORD(MF_SOURCE_READER_ALL_STREAMS), FALSE);
     hr = reader->SetStreamSelection(DWORD(MF_SOURCE_READER_FIRST_AUDIO_STREAM), TRUE);
@@ -771,6 +816,7 @@ void SpatialAudioPlayer::workerLoop(uint64_t generation, const QUrl &url)
     // Decode loop
     std::vector<float> stereoTemp;
     bool needClockSync = true;
+    bool decodedAnyAudio = false;
     while (!m_stopRequested.load() && m_generation.load() == generation) {
         const qint64 seekTarget = m_pendingSeekMs.exchange(-1);
         if (seekTarget >= 0) {
@@ -813,14 +859,36 @@ void SpatialAudioPlayer::workerLoop(uint64_t generation, const QUrl &url)
         hr = reader->ReadSample(DWORD(MF_SOURCE_READER_FIRST_AUDIO_STREAM), 0, nullptr,
                                 &streamFlags, &timestamp, &sample);
         if (FAILED(hr)) {
+            spatialTrace(QByteArray("spatial:read-failed hr=0x") + QByteArray::number(quint32(hr), 16)
+                         + " decoded=" + (decodedAnyAudio ? "1" : "0"));
+            if (!decodedAnyAudio) {
+                cleanup();
+                if (!m_stopRequested.load() && m_generation.load() == generation) {
+                    QMetaObject::invokeMethod(this, [this, generation, url] {
+                        activateFallbackOnMainThread(generation, url);
+                    }, Qt::QueuedConnection);
+                }
+                return;
+            }
             m_eofDecoded.store(true);
             continue;
         }
         if (streamFlags & MF_SOURCE_READERF_ENDOFSTREAM) {
+            if (!decodedAnyAudio) {
+                spatialTrace("spatial:eof-before-audio-fallback");
+                cleanup();
+                if (!m_stopRequested.load() && m_generation.load() == generation) {
+                    QMetaObject::invokeMethod(this, [this, generation, url] {
+                        activateFallbackOnMainThread(generation, url);
+                    }, Qt::QueuedConnection);
+                }
+                return;
+            }
             m_eofDecoded.store(true);
             continue;
         }
         if (!sample) continue;
+        decodedAnyAudio = true;
 
         // 将播放时钟与 Media Foundation 实际解码时间戳对齐，消除 VBR MP3 / AAC / HTTP 拖动后的长期漂移。
         if (timestamp >= 0) {
@@ -914,6 +982,13 @@ void SpatialAudioPlayer::onSinkReadyOnMainThread(uint64_t generation, qint64 dur
     if (started) {
         m_positionTimer.start();
         setPlaybackStateInternal(QMediaPlayer::PlayingState);
+    } else if (m_desiredPlaying.load() && m_outputWorker) {
+        // Fix lost-wakeup race when play() ran just before startSink() set m_sinkActive.
+        QMetaObject::invokeMethod(m_outputWorker, [w = m_outputWorker] {
+            w->play();
+        }, Qt::QueuedConnection);
+        m_positionTimer.start();
+        setPlaybackStateInternal(QMediaPlayer::PlayingState);
     } else {
         setPlaybackStateInternal(QMediaPlayer::PausedState);
     }
@@ -922,6 +997,8 @@ void SpatialAudioPlayer::onSinkReadyOnMainThread(uint64_t generation, qint64 dur
 void SpatialAudioPlayer::activateFallbackOnMainThread(uint64_t generation, const QUrl &url)
 {
     if (m_generation.load() != generation) return;
+    spatialTrace(QByteArray("spatial:fallback-activated desired=")
+                 + (m_desiredPlaying.load() ? "1" : "0"));
     stopAudioSinkAsync();
     m_usingFallback.store(true);
     m_fallbackAudio.setDevice(m_device.isNull() ? QMediaDevices::defaultAudioOutput() : m_device);

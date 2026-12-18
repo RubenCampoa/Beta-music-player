@@ -156,6 +156,7 @@ Item {
                         Header { text: "歌手"; Layout.preferredWidth: 140 }
                         Header { text: "专辑"; Layout.preferredWidth: 150 }
                         Header { text: "平台"; Layout.preferredWidth: 76; horizontalAlignment: Text.AlignHCenter }
+                        Header { text: "喜欢"; Layout.preferredWidth: 42; horizontalAlignment: Text.AlignHCenter }
                         Header { text: "时长"; Layout.preferredWidth: 52; horizontalAlignment: Text.AlignRight }
                     }
                 }
@@ -180,6 +181,14 @@ Item {
                         required property bool vip
                         width: list.width; height: 62; color: hit.containsMouse ? "#66ffffff" : "transparent"
                         Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: "#0a1f2937" }
+                        MouseArea {
+                            id: hit
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            preventStealing: false
+                            scrollGestureEnabled: false
+                            onClicked: bridge.play_search_result(songRow.index)
+                        }
                         RowLayout { anchors.fill: parent; anchors.leftMargin: 18; anchors.rightMargin: 18; spacing: 0
                             Text { text: index + 1; color: "#a1a8b4"; font.pixelSize: 11; Layout.preferredWidth: 48; horizontalAlignment: Text.AlignHCenter }
                             RowLayout { Layout.fillWidth: true; spacing: 11
@@ -206,15 +215,32 @@ Item {
                             Text { text: item.artist; color: "#697486"; font.pixelSize: 11; Layout.preferredWidth: 140; elide: Text.ElideRight }
                             Text { text: item.album; color: "#929aa7"; font.pixelSize: 11; Layout.preferredWidth: 150; elide: Text.ElideRight }
                             Rectangle { Layout.preferredWidth: 62; Layout.preferredHeight: 20; radius: 10; color: item.source === "qq" ? "#e8f8f1" : "#fff0f2"; Text { anchors.centerIn: parent; text: root.platformName(item.source); color: item.source === "qq" ? "#047857" : "#e11d48"; font.pixelSize: 9; font.bold: true } }
+                            Item {
+                                Layout.preferredWidth: 42
+                                Layout.preferredHeight: 32
+                                readonly property bool liked: item.isLiked === true
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: parent.liked ? "♥" : "♡"
+                                    color: parent.liked ? "#e11d48" : (searchLikeHit.containsMouse ? "#e11d48" : "#a1a8b4")
+                                    opacity: parent.liked || hit.containsMouse || searchLikeHit.containsMouse ? 1.0 : 0.35
+                                    font.pixelSize: 15
+                                    scale: searchLikeHit.pressed ? 0.85 : (searchLikeHit.containsMouse ? 1.15 : 1.0)
+                                    Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutBack } }
+                                    Behavior on opacity { NumberAnimation { duration: 140 } }
+                                }
+                                MouseArea {
+                                    id: searchLikeHit
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: function(mouse) {
+                                        mouse.accepted = true
+                                        if (item.id) bridge.toggle_like(item.id)
+                                    }
+                                }
+                            }
                             Text { text: root.duration(item.duration); color: "#929aa7"; font.pixelSize: 11; Layout.preferredWidth: 52; horizontalAlignment: Text.AlignRight }
-                        }
-                        MouseArea {
-                            id: hit
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            preventStealing: false
-                            scrollGestureEnabled: false
-                            onClicked: bridge.play_search_result(songRow.index)
                         }
                     }
                     Column {

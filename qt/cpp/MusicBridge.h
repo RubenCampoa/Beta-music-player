@@ -104,6 +104,7 @@ public:
     ~MusicBridge() override;
     void setWindow(QWindow *window);
     void setDesktopLyricWindow(QWindow *window);
+    void ensureSidecarReadyOnWake();
 
     // 纯函数，公开以便单元测试直接调用（不依赖 QMediaPlayer/网络状态）。
     static QJsonArray parseLrc(const QString &text);
@@ -271,7 +272,8 @@ private:
     void requestQqPublicSearch(const QString &query);
     void handleQqSongs(const QByteArray &payload);
     void requestLyrics(const QJsonObject &song);
-    void requestPlayUrl(const QJsonObject &song, bool autoplay, qint64 resumePositionMs = -1);
+    void requestPlayUrl(const QJsonObject &song, bool autoplay, qint64 resumePositionMs = -1,
+                        int startQualityIndex = 0);
     void startResolvedPlayback(const QJsonObject &song, const QString &mediaUrl,
                                bool autoplay, quint64 serial,
                                const QString &qualityLabel = {}, qint64 resumePositionMs = -1);
@@ -287,16 +289,21 @@ private:
     void requestPlayLevel(const QJsonObject &song, const QStringList &levels,
                           int levelIndex, bool autoplay, quint64 serial,
                           qint64 resumePositionMs = -1);
+    void requestNeteaseFallbackSongUrl(const QJsonObject &song, bool autoplay, quint64 serial,
+                                       qint64 resumePositionMs = -1);
     void requestLoginQrKey();
     void requestLoginQrImage(const QString &key);
     void pollLoginQr();
     void completeNeteaseLogin(const QString &cookie);
-    void requestNeteaseAccount();
+    void requestNeteaseAccount(bool silent = false);
     void requestNeteaseVipInfo(const QString &userId);
+    void requestNeteaseLikeList(const QString &userId);
     void requestQqLoginQr();
-    void requestQqAccount();
+    void requestQqAccount(bool silent = false);
     void requestQqVipInfo();
+    void requestQqLikedSongsSync(const QString &uin);
     void requestQqUserPlaylists(const QString &uin, bool silent = false);
+    void refreshAllAccountsOnLaunch();
     void requestUserPlaylists(const QString &userId, bool silent = false);
     void requestPlaylistDetail(const QJsonObject &playlist);
     void requestQqPlaylistDetail(const QJsonObject &playlist);
@@ -327,7 +334,8 @@ private:
     void saveLegacyStorage();
     void flushLegacyStorage();
     void ensureLocalApi();
-    void probeLocalApi(int attemptsRemaining);
+    bool ensureSidecarAlive();
+    void probeLocalApi(int attemptsRemaining, quint64 generation);
     void refreshSidecarCookies();
     QUrl localApiUrl(const QString &path, const QUrlQuery &query = {}) const;
     void saveSettings();
@@ -418,7 +426,19 @@ private:
     bool m_busy = false;
     bool m_muted = false;
     bool m_sidecarReady = false;
+    bool m_sidecarStarting = false;
+    bool m_sidecarNeteaseLogged = false;
+    bool m_sidecarQqLogged = false;
+    bool m_shuttingDown = false;
+    int m_sidecarRestartCount = 0;
+    quint64 m_sidecarGeneration = 0;
+    qint64 m_lastAccountRefreshMs = 0;
+    bool m_hasPendingPlay = false;
+    QJsonObject m_pendingPlaySong;
+    bool m_pendingPlayAutoplay = true;
+    qint64 m_pendingPlayResumeMs = -1;
     bool m_playRecoveryAttempted = false;
+    int m_playFallbackQualityStep = 0;
     bool m_handlingPlaybackFailure = false;
     int m_consecutivePlaybackFailures = 0;
     QString m_lastError;

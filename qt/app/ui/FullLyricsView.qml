@@ -10,6 +10,33 @@ Item {
     property var preferences: bridge.settings
     property bool pureMode: false
     readonly property real modeProgress: pureMode ? 1 : 0
+    property bool fullscreenToolbarVisible: false
+    readonly property bool showToolbar: !bridge.windowFullscreen || fullscreenToolbarVisible || topZoneHover.hovered
+
+    Connections {
+        target: bridge
+        function onWindowFullscreenChanged(isFullscreen) {
+            if (isFullscreen) {
+                // 进入全屏覆盖后短暂展示 900ms，若光标已移开顶部区域则自动柔和收起
+                root.fullscreenToolbarVisible = true
+                toolbarAutoHideTimer.interval = 900
+                toolbarAutoHideTimer.restart()
+            } else {
+                toolbarAutoHideTimer.stop()
+                root.fullscreenToolbarVisible = false
+            }
+        }
+    }
+
+    Timer {
+        id: toolbarAutoHideTimer
+        interval: 380
+        repeat: false
+        onTriggered: {
+            if (bridge.windowFullscreen && !topZoneHover.hovered)
+                root.fullscreenToolbarVisible = false
+        }
+    }
 
     function fmt(ms) {
         var total = Math.max(0, Math.floor((ms || 0) / 1000))
@@ -19,6 +46,30 @@ Item {
     function lyricOffset() { return bridge.lyricOffset }
 
     function closeLyrics() { bridge.toggle_full_lyrics() }
+
+    // 顶部感应区：使用 HoverHandler 不拦截任何子按钮点击，光标移入顶部 96px 即平滑显现工具栏
+    Item {
+        id: topHotZone
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        height: 96
+        z: 10
+
+        HoverHandler {
+            id: topZoneHover
+            onHoveredChanged: {
+                if (!bridge.windowFullscreen) return
+                if (hovered) {
+                    toolbarAutoHideTimer.stop()
+                    root.fullscreenToolbarVisible = true
+                } else {
+                    toolbarAutoHideTimer.interval = 380
+                    toolbarAutoHideTimer.restart()
+                }
+            }
+        }
+    }
 
     MouseArea {
         anchors.left: parent.left
@@ -41,6 +92,13 @@ Item {
         anchors.topMargin: 20
         height: 58
         z: 5
+        opacity: root.showToolbar ? 1.0 : 0.0
+        enabled: opacity > 0.05
+        transform: Translate {
+            y: root.showToolbar ? 0 : -14
+            Behavior on y { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
+        }
+        Behavior on opacity { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
 
         GlassButton {
             anchors.left: parent.left
