@@ -1,41 +1,38 @@
-# Beta Music Player — Qt 6 / QML 重构版
+# Beta Music Player — Qt 6 / QML 原生桌面版
 
-项目仅保留 Qt 版本。界面使用 QML 与 Qt Quick Controls 自定义组件构建，
-桥接层由原生 **C++ / Qt 6** 实现。
+本项目基于 **Qt 6 / QML / C++** 原生构建，界面采用自定义 GPU 着色器与毛玻璃视觉体系，音频层采用独立高优先级线程 DSP 引擎（`SpatialAudioPlayer`），服务层采用本地回环隔离的轻量 Node.js 双平台侧车。
 
-## C++ / Qt 6 运行
+## 核心架构
 
-原生 C++ 代码在 [`cpp/`](cpp/)，保留共享 QML 界面（`app/ui/`），由 C++
-`MusicBridge` 作为 QML 应用控制器连接结构化列表模型与原生能力。已接入 Qt
-Multimedia、WebView2、网易云/QQ 推荐、搜索、歌单、账号、扫码与网页登录、VIP
-音源与音质降级、逐字歌词、本地资料库和 Windows 11 系统集成。
+- **`app/ui/`**：QML 界面与自定义着色器（`FrostedGlass.frag`、`TopFadeBlur.frag`、`GlassSurface.frag`、`RoundedImage.frag`、`KaraokeWave.frag`、`FluidBackground.frag`）。
+- **`cpp/`**：原生 C++ 控制器（`MusicBridge`）、独立线程音频引擎（`SpatialAudioPlayer`：10 段 Biquad EQ、Crossfade、3D/8D 环绕、声道平衡）、歌词解析、DPAPI 凭据加密、WebView2 登录与 DWM 暗色窗口集成。
+- **`installer_ui/`**：与主程序视觉语言一致的深浅双主题 Qt 6 安装向导界面。
 
-构建前需安装 **Visual Studio 2019/2022 的 Desktop development with C++**
-（或独立 MSVC C++ Build Tools）。Qt 套件路径默认是 `C:\Qt\6.5.3\msvc2019_64`。
+## 构建与运行
 
-首次构建前在本目录执行 `npm install` 安装最小侧车依赖。安装编译器后，先双击
-`build_cpp.bat` 构建并部署 Qt 运行库，再双击
-`run_cpp.bat` 启动。构建脚本会自动查找 Visual Studio，并在缺少 C++ 工具链时
-显示明确错误，不会闪退。
+构建前需安装 **Visual Studio 2019/2022 的 Desktop development with C++**（或独立 MSVC C++ Build Tools），Qt 6.5.3 套件默认路径为 `C:\Qt\6.5.3\msvc2019_64`。
 
-执行 `package_qt.bat` 可复现生成 `dist/Beta Music Player 1.0.9 Portable.zip`
-与 `dist/Beta Music Player Setup 1.0.9.exe`。发布物内含 Qt、WebView2、
-Multimedia、Node.js、双平台生产依赖和 app-local MSVC 运行库，不依赖系统 Qt、
-Node 或 npm。脚本会依次进行侧车健康检查、发布目录启动自检、ZIP 压缩和 NSIS
-安装器生成。
+首次构建前在 `qt/` 目录执行 `npm install` 安装最小侧车依赖，然后运行：
 
-## 已实现
+```powershell
+./build_cpp.bat
+./run_cpp.bat
+```
 
-- 原版标题栏、侧栏、现在就听、浏览、搜索、歌单详情和本地音乐页面
-- 网易云、QQ 音乐真实推荐、搜索、歌单详情与即时平台切换
-- 播放队列、收藏（含网易云账号同步）、音量、进度、随机与单曲/列表循环独立开关
-- 双平台扫码、手动 Cookie 与 WebView2 独立网页登录 Cookie 捕获
-- 登录后账户头像、昵称，以及网易云/QQ 个人歌单同步
-- 双栏/纯歌词全屏界面，YRC/QRC 逐字歌词与歌词快慢偏移微调
-- 桌面歌词悬浮窗（双行、锁定鼠标穿透、播放控制）
-- 本地音乐文件/文件夹/拖放导入、去重、删除、ID3/封面/时长与同名 LRC 读取
-- GPU ShaderEffect 流体背景和封面主色提取
-- 设置项、音质、音量、播放模式与收藏的本地持久化
+## 打包
 
-Qt 数据默认保存在 `%LOCALAPPDATA%\BetaMusicPlayerQt\storage.json`；升级会保留
-现有账号、收藏、本地库和设置。侧车仅监听回环地址并使用每次启动的随机令牌认证。
+执行 `package_qt.bat`（或 `powershell -ExecutionPolicy Bypass -File .\package_qt.ps1`）即可生成：
+- `dist/Beta Music Player Setup 2.0.0.exe`
+- `dist/Beta Music Player 2.0.0 Portable.zip`
+
+发布物内含 Qt 6、WebView2、Multimedia、Node.js、双平台生产依赖、全部已编译 `.frag.qsb` 着色器与 app-local MSVC 运行库，不依赖系统 Qt、Node 或 npm。
+
+## v2.0.0 主要特性
+
+- 全新毛玻璃悬浮播控、顶部渐进模糊羽化、封面取色静态氛围背景与深/浅/跟随系统双主题
+- 统一 `#fa2d48` 品牌红按钮、零锯齿 SDF 圆角图片、精简侧边栏与横向标签页动效偏好设置
+- 歌单页一键置顶悬浮球、歌单内自动实时搜索、无框纯净桌面歌词与三风格高清歌词分享卡片
+- 10 段均衡器（8 套预设）、切歌淡入淡出（Crossfade）、跨平台灰歌自动补全、最近播放历史与听歌统计
+- 网易云音乐 & QQ 音乐双平台推荐、搜索、歌单、云端红心收藏、VIP 识别与 YRC/QRC 逐字海浪歌词
+
+数据默认保存在 `%LOCALAPPDATA%\BetaMusicPlayerQt\storage.json`，覆盖升级会自动保留账号、收藏、历史、本地音乐库与偏好设置。

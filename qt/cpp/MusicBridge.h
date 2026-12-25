@@ -77,6 +77,9 @@ class MusicBridge final : public QObject
     Q_PROPERTY(QVariantMap playlistDetail READ playlistDetail NOTIFY playlistDetailChanged)
     Q_PROPERTY(QString searchQuery READ searchQuery NOTIFY searchQueryChanged)
     Q_PROPERTY(QStringList searchHistory READ searchHistory NOTIFY searchHistoryChanged)
+    Q_PROPERTY(QVariantList searchArtists READ searchArtists NOTIFY searchExtrasChanged)
+    Q_PROPERTY(QVariantList searchAlbums READ searchAlbums NOTIFY searchExtrasChanged)
+    Q_PROPERTY(QVariantList searchPlaylists READ searchPlaylists NOTIFY searchExtrasChanged)
     Q_PROPERTY(QVariantMap settings READ settings NOTIFY settingsChanged)
     Q_PROPERTY(int lyricOffset READ lyricOffset WRITE set_lyric_offset NOTIFY lyricOffsetChanged)
     Q_PROPERTY(QString loginPlatform READ loginPlatform NOTIFY loginStateChanged)
@@ -92,11 +95,20 @@ class MusicBridge final : public QObject
     Q_PROPERTY(QAbstractItemModel *playlistsModel READ playlistsModel CONSTANT)
     Q_PROPERTY(QAbstractItemModel *homePlaylistsModel READ homePlaylistsModel CONSTANT)
     Q_PROPERTY(QAbstractItemModel *localSongsModel READ localSongsModel CONSTANT)
+    Q_PROPERTY(QAbstractItemModel *playHistoryModel READ playHistoryModel CONSTANT)
+    Q_PROPERTY(QVariantMap listeningStats READ listeningStats NOTIFY historyChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(QString lastError READ lastError NOTIFY lastErrorChanged)
     Q_PROPERTY(bool muted READ muted NOTIFY mutedChanged)
     Q_PROPERTY(QString audioEffectMode READ audioEffectMode NOTIFY audioEffectChanged)
     Q_PROPERTY(int channelBalance READ channelBalance NOTIFY audioEffectChanged)
+    Q_PROPERTY(bool eqEnabled READ eqEnabled NOTIFY audioEffectChanged)
+    Q_PROPERTY(QString eqPreset READ eqPreset NOTIFY audioEffectChanged)
+    Q_PROPERTY(QVariantList eqBands READ eqBands NOTIFY audioEffectChanged)
+    Q_PROPERTY(int crossfadeMs READ crossfadeMs NOTIFY audioEffectChanged)
+    Q_PROPERTY(QString themeMode READ themeMode NOTIFY themeChanged)
+    Q_PROPERTY(bool darkMode READ darkMode NOTIFY themeChanged)
+    Q_PROPERTY(QVariantMap themeColors READ themeColors NOTIFY themeChanged)
     Q_PROPERTY(QString currentAudioQuality READ currentAudioQuality NOTIFY currentAudioQualityChanged)
 
 public:
@@ -137,6 +149,9 @@ public:
     QVariantMap playlistDetail() const;
     QString searchQuery() const;
     QStringList searchHistory() const;
+    QVariantList searchArtists() const;
+    QVariantList searchAlbums() const;
+    QVariantList searchPlaylists() const;
     QVariantMap settings() const;
     int lyricOffset() const { return m_lyricOffset; }
     QString loginPlatform() const;
@@ -152,6 +167,8 @@ public:
     QAbstractItemModel *playlistsModel() { return &m_playlistsModel; }
     QAbstractItemModel *homePlaylistsModel() { return &m_homePlaylistsModel; }
     QAbstractItemModel *localSongsModel() { return &m_localSongsModel; }
+    QAbstractItemModel *playHistoryModel() { return &m_playHistoryModel; }
+    QVariantMap listeningStats() const;
     bool busy() const { return m_busy; }
     QString lastError() const { return m_lastError; }
     bool muted() const { return m_muted; }
@@ -164,6 +181,12 @@ public:
     Q_INVOKABLE void open_playlist(const QString &name, const QString &query, const QString &cover = {});
     Q_INVOKABLE void set_view_mode(const QString &mode);
     Q_INVOKABLE void search(const QString &query);
+    Q_INVOKABLE void open_artist_detail(const QString &artistId, const QString &name,
+                                        const QString &cover = {}, const QString &source = {});
+    Q_INVOKABLE void open_album_detail(const QString &albumId, const QString &name,
+                                       const QString &artist = {}, const QString &cover = {},
+                                       const QString &source = {});
+    Q_INVOKABLE void open_search_playlist(int index);
     Q_INVOKABLE void add_search_history(const QString &query);
     Q_INVOKABLE void remove_search_history_item(const QString &query);
     Q_INVOKABLE void clear_search_history();
@@ -175,6 +198,7 @@ public:
     Q_INVOKABLE void clear_queue();
     Q_INVOKABLE void toggle_repeat();
     Q_INVOKABLE void toggle_shuffle();
+    Q_INVOKABLE void cycle_play_mode();
     Q_INVOKABLE void set_volume(int volume);
     Q_INVOKABLE void toggle_mute();
     Q_INVOKABLE void set_setting(const QString &key, bool value);
@@ -183,8 +207,27 @@ public:
     Q_INVOKABLE void set_audio_effect_mode(const QString &mode);
     Q_INVOKABLE void cycle_audio_effect_mode();
     Q_INVOKABLE void set_channel_balance(int balance);
+    Q_INVOKABLE void set_eq_enabled(bool enabled);
+    Q_INVOKABLE void set_eq_band(int index, double gainDb);
+    Q_INVOKABLE void apply_eq_preset(const QString &presetId);
+    Q_INVOKABLE void reset_eq();
+    Q_INVOKABLE void set_crossfade_ms(int milliseconds);
+    Q_INVOKABLE void set_theme_mode(const QString &mode);
+    Q_INVOKABLE void toggle_theme();
+    Q_INVOKABLE void play_history_index(int index);
+    Q_INVOKABLE void play_top_song(int index);
+    Q_INVOKABLE void clear_play_history();
+    Q_INVOKABLE void clear_listening_stats();
+    Q_INVOKABLE bool export_lyric_card(const QVariantList &lines, const QString &style, bool saveToFile);
     QString audioEffectMode() const;
     int channelBalance() const;
+    bool eqEnabled() const;
+    QString eqPreset() const;
+    QVariantList eqBands() const;
+    int crossfadeMs() const;
+    QString themeMode() const;
+    bool darkMode() const { return m_darkMode; }
+    QVariantMap themeColors() const;
     QString currentAudioQuality() const { return m_currentAudioQuality; }
     Q_INVOKABLE void set_lyric_offset(int milliseconds);
     Q_INVOKABLE void nudge_lyric_offset(int deltaMs);
@@ -245,6 +288,7 @@ signals:
     void toastChanged(const QString &message);
     void searchQueryChanged(const QString &query);
     void searchHistoryChanged();
+    void searchExtrasChanged();
     void queueDrawerChanged(bool open);
     void loginModalChanged(bool open);
     void playlistDetailChanged();
@@ -259,6 +303,8 @@ signals:
     void lastErrorChanged();
     void mutedChanged(bool muted);
     void audioEffectChanged();
+    void themeChanged();
+    void historyChanged();
     void currentAudioQualityChanged();
 
 private:
@@ -266,6 +312,11 @@ private:
     void requestHome();
     void requestNeteaseHomePlaylists();
     void requestSearch(const QString &query);
+    void requestSearchExtras(const QString &query, quint64 contentSerial);
+    void fetchNeteaseArtistPage(const QString &artistId, const QString &name,
+                                int offset, const QJsonArray &accumulated, quint64 contentSerial);
+    void fetchQqArtistPage(const QString &artistId, const QString &name,
+                           int page, const QJsonArray &accumulated, quint64 contentSerial);
     void requestQqSearch(const QString &query);
     void requestQqHome();
     void requestFastHomeSongs();
@@ -291,6 +342,16 @@ private:
                           qint64 resumePositionMs = -1);
     void requestNeteaseFallbackSongUrl(const QJsonObject &song, bool autoplay, quint64 serial,
                                        qint64 resumePositionMs = -1);
+    void attemptCrossPlatformFallback(const QJsonObject &song, bool autoplay, quint64 serial,
+                                      qint64 resumePositionMs, const QString &fallbackReason);
+    void resolveCrossPlatformCandidates(const QJsonObject &origSong, const QJsonArray &candidates,
+                                        bool autoplay, quint64 serial, qint64 resumePositionMs,
+                                        const QString &fallbackReason);
+    void syncEqToPlayer();
+    void refreshSystemTheme();
+    void recordTrackPlay(const QJsonObject &song);
+    void accumulateListeningTime(qint64 deltaMs);
+    QImage loadCoverImageSync(const QString &coverUrl) const;
     void requestLoginQrKey();
     void requestLoginQrImage(const QString &key);
     void pollLoginQr();
@@ -378,6 +439,9 @@ private:
     JsonListModel m_playlistsModel;
     JsonListModel m_homePlaylistsModel;
     JsonListModel m_localSongsModel;
+    JsonListModel m_playHistoryModel;
+    QJsonArray m_playHistory;
+    QJsonObject m_listeningStats;
     QSet<QString> m_pendingCoverDownloads;
     QSet<QString> m_pendingAvatarDownloads;
     QHash<QString, QJsonObject> m_playlistCache;
@@ -397,6 +461,10 @@ private:
     bool m_shuffle = false;
     QString m_searchQuery;
     QStringList m_searchHistory;
+    QVariantList m_searchArtists;
+    QVariantList m_searchAlbums;
+    QVariantList m_searchPlaylists;
+    QJsonArray m_searchPlaylistsJson;
     QStringList m_metaQueue;
     int m_metaSongIndex = -1;
     QString m_toast;
@@ -439,11 +507,19 @@ private:
     qint64 m_pendingPlayResumeMs = -1;
     bool m_playRecoveryAttempted = false;
     int m_playFallbackQualityStep = 0;
+    bool m_crossPlatformAttempted = false;
+    bool m_usingCrossPlatformSource = false;
+    quint64 m_historyRecordedSerial = 0;
+    quint64 m_crossfadeTriggeredSerial = 0;
+    qint64 m_lastListeningTickMs = 0;
     bool m_handlingPlaybackFailure = false;
     int m_consecutivePlaybackFailures = 0;
+    bool m_darkMode = false;
+    bool m_systemDark = false;
     QString m_lastError;
     QTimer m_loginTimer;
     QTimer m_storageSaveTimer;
+    QTimer m_themePollTimer;
     bool m_storageDirty = false;
     int m_lyricOffset = 0;
 };

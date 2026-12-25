@@ -279,6 +279,54 @@ inline float SpatialAudioPlayer::AllpassFilter::process(float input)
     return output;
 }
 
+void SpatialAudioPlayer::BiquadBand::configurePeaking(float sampleRate, float freqHz, float q, float gainDb)
+{
+    const float clampedGain = std::clamp(gainDb, -12.0f, 12.0f);
+    if (std::abs(clampedGain) < 0.05f || sampleRate < 8000.0f) {
+        b0 = 1.0f; b1 = 0.0f; b2 = 0.0f;
+        a1 = 0.0f; a2 = 0.0f;
+        active = false;
+        return;
+    }
+    const float clampedFreq = std::clamp(freqHz, 20.0f, sampleRate * 0.45f);
+    const float A = std::pow(10.0f, clampedGain / 40.0f);
+    const float w0 = 2.0f * kPi * clampedFreq / sampleRate;
+    const float cosW = std::cos(w0);
+    const float alpha = std::sin(w0) / (2.0f * q);
+
+    const float a0 = 1.0f + alpha / A;
+    const float invA0 = 1.0f / a0;
+    b0 = (1.0f + alpha * A) * invA0;
+    b1 = (-2.0f * cosW) * invA0;
+    b2 = (1.0f - alpha * A) * invA0;
+    a1 = (-2.0f * cosW) * invA0;
+    a2 = (1.0f - alpha / A) * invA0;
+    active = true;
+}
+
+void SpatialAudioPlayer::BiquadBand::reset()
+{
+    z1L = z2L = z1R = z2R = 0.0f;
+}
+
+inline void SpatialAudioPlayer::BiquadBand::processStereo(float &l, float &r)
+{
+    if (!active) return;
+    const float outL = b0 * l + z1L;
+    z1L = b1 * l - a1 * outL + z2L;
+    z2L = b2 * l - a2 * outL;
+    if (std::abs(z1L) < 1e-20f) z1L = 0.0f;
+    if (std::abs(z2L) < 1e-20f) z2L = 0.0f;
+    l = outL;
+
+    const float outR = b0 * r + z1R;
+    z1R = b1 * r - a1 * outR + z2R;
+    z2R = b2 * r - a2 * outR;
+    if (std::abs(z1R) < 1e-20f) z1R = 0.0f;
+    if (std::abs(z2R) < 1e-20f) z2R = 0.0f;
+    r = outR;
+}
+
 void SpatialAudioPlayer::DspState::configure(int rate)
 {
     sampleRate = std::max(8000, rate);
@@ -311,6 +359,7 @@ void SpatialAudioPlayer::DspState::configure(int rate)
         apL[i].init(size_t(kApBase[i] * scale));
         apR[i].init(size_t((kApBase[i] + 23) * scale));
     }
+    eqAppliedVersion = 0;
     reset();
 }
 
@@ -320,6 +369,11 @@ void SpatialAudioPlayer::DspState::reset()
     lowR = 0.0f;
     shadowL = 0.0f;
     shadowR = 0.0f;
+    fadeGain = 1.0f;
+    fadeStepPerSample = 0.0f;
+    for (int b = 0; b < kEqBandCount; ++b) {
+        eq[b].reset();
+    }
     std::fill(delayL.begin(), delayL.end(), 0.0f);
     std::fill(delayR.begin(), delayR.end(), 0.0f);
     delayPos = 0;
@@ -339,6 +393,7 @@ SpatialAudioPlayer::SpatialAudioPlayer(QObject *parent)
     : QObject(parent)
     , m_ring(kRingCapacitySamples, 0.0f)
 {
+    for (auto &g : m_eqGainsDb) g.store(0.0f);
     m_device = QMediaDevices::defaultAudioOutput();
     m_fallbackPlayer.setAudioOutput(&m_fallbackAudio);
     m_fallbackAudio.setVolume(m_volume.load());
@@ -389,12 +444,13 @@ SpatialAudioPlayer::SpatialAudioPlayer(QObject *parent)
 
 SpatialAudioPlayer::~SpatialAudioPlayer()
 {
+    spatialTrace("spatial:~begin");
     ++m_generation;
     m_desiredPlaying.store(false);
     m_positionTimer.stop();
     stopWorker();
     m_fallbackPlayer.stop();
-    if (m_outputWorker) {
+    if (m_outputWorker && m_audioThread.isRunning()) {
         QMetaObject::invokeMethod(m_outputWorker, [w = m_outputWorker] {
             w->stopSink();
         }, Qt::BlockingQueuedConnection);
@@ -403,6 +459,7 @@ SpatialAudioPlayer::~SpatialAudioPlayer()
     m_audioThread.wait();
     delete m_outputWorker;
     m_outputWorker = nullptr;
+    spatialTrace("spatial:~end");
 }
 
 SpatialAudioPlayer::EffectMode SpatialAudioPlayer::parseEffectMode(const QString &mode)
@@ -446,6 +503,44 @@ void SpatialAudioPlayer::setChannelBalance(float balance)
 float SpatialAudioPlayer::channelBalance() const
 {
     return m_channelBalance.load();
+}
+
+void SpatialAudioPlayer::setEqEnabled(bool enabled)
+{
+    m_eqEnabled.store(enabled);
+    m_eqVersion.fetch_add(1);
+}
+
+bool SpatialAudioPlayer::eqEnabled() const
+{
+    return m_eqEnabled.load();
+}
+
+void SpatialAudioPlayer::setEqBands(const std::array<float, kEqBandCount> &gainsDb)
+{
+    for (int i = 0; i < kEqBandCount; ++i) {
+        m_eqGainsDb[i].store(std::clamp(gainsDb[i], -12.0f, 12.0f));
+    }
+    m_eqVersion.fetch_add(1);
+}
+
+std::array<float, SpatialAudioPlayer::kEqBandCount> SpatialAudioPlayer::eqBands() const
+{
+    std::array<float, kEqBandCount> result{};
+    for (int i = 0; i < kEqBandCount; ++i) {
+        result[i] = m_eqGainsDb[i].load();
+    }
+    return result;
+}
+
+void SpatialAudioPlayer::setCrossfadeMs(int milliseconds)
+{
+    m_crossfadeMs.store(std::clamp(milliseconds, 0, 8000));
+}
+
+int SpatialAudioPlayer::crossfadeMs() const
+{
+    return m_crossfadeMs.load();
 }
 
 void SpatialAudioPlayer::setAudioDevice(const QAudioDevice &device)
@@ -530,6 +625,8 @@ void SpatialAudioPlayer::setSource(const QUrl &url)
     m_durationMs.store(0);
     m_seekBaseMs.store(0);
     m_playedFrames.store(0);
+    const int cf = m_crossfadeMs.load();
+    m_pendingFadeInMs.store(cf > 0 ? std::clamp(cf / 2, 260, 2200) : 70);
     setPlaybackStateInternal(QMediaPlayer::StoppedState);
 
     if (url.isEmpty()) return;
@@ -556,6 +653,9 @@ void SpatialAudioPlayer::play()
     }
 
     if (m_sinkActive.load() && m_outputWorker) {
+        if (m_state == QMediaPlayer::PausedState) {
+            m_pendingFadeInMs.store(65);
+        }
         QMetaObject::invokeMethod(m_outputWorker, [w = m_outputWorker] {
             w->play();
         }, Qt::QueuedConnection);
@@ -1102,6 +1202,48 @@ void SpatialAudioPlayer::processDspBlock(float *interleaved, size_t frames)
     const float target8d = (mode == EffectMode::Surround8D) ? 1.0f : 0.0f;
 
     const float sr = float(m_dsp.sampleRate);
+
+    // Sync 10-band EQ coefficients on the audio thread when modified
+    const bool eqOn = m_eqEnabled.load();
+    const uint32_t eqVer = m_eqVersion.load();
+    if (eqVer != m_dsp.eqAppliedVersion) {
+        static constexpr float kBandFreqs[kEqBandCount] = {
+            31.0f, 62.0f, 125.0f, 250.0f, 500.0f,
+            1000.0f, 2000.0f, 4000.0f, 8000.0f, 16000.0f
+        };
+        for (int b = 0; b < kEqBandCount; ++b) {
+            m_dsp.eq[b].configurePeaking(sr, kBandFreqs[b], 1.414f, m_eqGainsDb[b].load());
+        }
+        m_dsp.eqAppliedVersion = eqVer;
+    }
+
+    // Arm smooth fade-in ramp on track start or pause->resume
+    const int fadeInMs = m_pendingFadeInMs.exchange(0);
+    if (fadeInMs > 0) {
+        m_dsp.fadeGain = 0.0f;
+        const float rampSamples = std::max(64.0f, sr * (float(fadeInMs) / 1000.0f));
+        m_dsp.fadeStepPerSample = 1.0f / rampSamples;
+    }
+
+    // Equal-power fade-out envelope near track end when Crossfade is enabled
+    const int cfMs = m_crossfadeMs.load();
+    const qint64 durMs = m_durationMs.load();
+    float endFadeStart = 1.0f;
+    float endFadeEnd = 1.0f;
+    if (cfMs > 0 && durMs > 12000) {
+        const qint64 posMs = position();
+        const float blockMs = (float(frames) * 1000.0f) / std::max(1.0f, sr);
+        const float remStart = float(durMs - posMs);
+        const float remEnd = std::max(0.0f, remStart - blockMs);
+        if (remStart < float(cfMs)) {
+            const float t0 = std::clamp(remStart / float(cfMs), 0.0f, 1.0f);
+            const float t1 = std::clamp(remEnd / float(cfMs), 0.0f, 1.0f);
+            endFadeStart = 0.5f * (1.0f - std::cos(kPi * t0));
+            endFadeEnd = 0.5f * (1.0f - std::cos(kPi * t1));
+        }
+    }
+    const float invFrames = frames > 1 ? (1.0f / float(frames - 1)) : 0.0f;
+
     const size_t delaySize = m_dsp.delayL.size();
     const float tap1 = sr * 0.009f;  // 9ms
     const float tap2 = sr * 0.015f;  // 15ms
@@ -1118,8 +1260,14 @@ void SpatialAudioPlayer::processDspBlock(float *interleaved, size_t frames)
         m_dsp.smoothSurroundMix += (targetSurround - m_dsp.smoothSurroundMix) * kSmooth;
         m_dsp.smooth8dMix += (target8d - m_dsp.smooth8dMix) * kSmooth;
 
-        const float inL = interleaved[i * 2];
-        const float inR = interleaved[i * 2 + 1];
+        float inL = interleaved[i * 2];
+        float inR = interleaved[i * 2 + 1];
+
+        if (eqOn) {
+            for (int b = 0; b < kEqBandCount; ++b) {
+                m_dsp.eq[b].processStereo(inL, inR);
+            }
+        }
 
         m_dsp.delayL[m_dsp.delayPos] = inL;
         m_dsp.delayR[m_dsp.delayPos] = inR;
@@ -1219,8 +1367,15 @@ void SpatialAudioPlayer::processDspBlock(float *interleaved, size_t frames)
         const float bal = m_dsp.smoothBalance;
         const float balL = bal > 0.0f ? (1.0f - bal) : 1.0f;
         const float balR = bal < 0.0f ? (1.0f + bal) : 1.0f;
-        interleaved[i * 2] = softLimit(outL * balL);
-        interleaved[i * 2 + 1] = softLimit(outR * balR);
+
+        if (m_dsp.fadeGain < 1.0f && m_dsp.fadeStepPerSample > 0.0f) {
+            m_dsp.fadeGain = std::min(1.0f, m_dsp.fadeGain + m_dsp.fadeStepPerSample);
+        }
+        const float endEnv = endFadeStart + (endFadeEnd - endFadeStart) * (float(i) * invFrames);
+        const float env = m_dsp.fadeGain * endEnv;
+
+        interleaved[i * 2] = softLimit(outL * balL * env);
+        interleaved[i * 2 + 1] = softLimit(outR * balR * env);
 
         if (++m_dsp.delayPos >= delaySize) m_dsp.delayPos = 0;
     }

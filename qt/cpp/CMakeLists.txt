@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(BetaMusicPlayerQt VERSION 1.1.1 LANGUAGES CXX)
+project(BetaMusicPlayerQt VERSION 2.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -47,7 +47,7 @@ target_link_libraries(BetaMusicPlayerCpp PRIVATE
     Qt6::Network
 )
 target_compile_definitions(BetaMusicPlayerCpp PRIVATE
-    BETA_APP_VERSION="1.1.1"
+    BETA_APP_VERSION="2.0.0"
 )
 
 file(TO_CMAKE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../netease_server.js" BETA_DEV_SIDECAR_PATH)
@@ -124,7 +124,7 @@ target_link_libraries(BetaMusicInstaller PRIVATE
 )
 file(TO_CMAKE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../installer_ui/InstallerMain.qml" BETA_DEV_INSTALLER_QML_PATH)
 target_compile_definitions(BetaMusicInstaller PRIVATE
-    BETA_APP_VERSION="1.1.1"
+    BETA_APP_VERSION="2.0.0"
     BETA_DEV_APP_ICON_PATH="${BETA_DEV_APP_ICON_PATH}"
     BETA_DEV_INSTALLER_QML_PATH="${BETA_DEV_INSTALLER_QML_PATH}"
 )

@@ -9,7 +9,7 @@ SilentUnInstall normal
 !include "LogicLib.nsh"
 
 !ifndef VERSION
-!define VERSION "1.1.1"
+!define VERSION "2.0.0"
 !endif
 !ifndef RUNTIME_DIR
 !define RUNTIME_DIR "dist\_installer_rt"

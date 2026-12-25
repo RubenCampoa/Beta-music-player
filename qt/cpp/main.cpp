@@ -194,6 +194,10 @@ int main(int argc, char *argv[])
     auto *window = qobject_cast<QWindow *>(engine.rootObjects().constFirst());
     bridge.setWindow(window);
     nativeFrame.attach(window);
+    nativeFrame.setDarkMode(bridge.darkMode());
+    QObject::connect(&bridge, &MusicBridge::themeChanged, window, [&nativeFrame, &bridge] {
+        nativeFrame.setDarkMode(bridge.darkMode());
+    });
     // 二次启动时，已有实例收到 "show" 后唤起主窗口（含从托盘恢复）。
     QObject::connect(&singleInstanceServer, &QLocalServer::newConnection, &singleInstanceServer,
                      [window, &singleInstanceServer, &bridge] {
@@ -338,7 +342,7 @@ int main(int argc, char *argv[])
                     audioTimer->setProperty("started", true);
                     audioTimer->setProperty("attempts", 0);
                     bridge.play(0);
-                } else if (attempts >= 120) {
+                } else if (attempts >= 180) {
                     app.exit(3);
                 }
                 return;
@@ -361,7 +365,7 @@ int main(int argc, char *argv[])
                          [&app, &bridge, healthTimer] {
             const int attempts = healthTimer->property("attempts").toInt() + 1;
             healthTimer->setProperty("attempts", attempts);
-            if (bridge.sidecarReady() || attempts >= 50) {
+            if (bridge.sidecarReady() || attempts >= 150) {
                 const int exitCode = bridge.sidecarReady() ? 0 : 3;
                 healthTimer->stop();
                 app.exit(exitCode);

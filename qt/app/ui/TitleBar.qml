@@ -6,14 +6,29 @@ import QtQuick.Layouts
 Rectangle {
     id: titleBar
     property var currentAccount: (bridge.accounts && bridge.accounts[bridge.platform]) || bridge.account || ({})
+    readonly property var tc: bridge.themeColors
+    readonly property bool inPlaylistMode: bridge.viewMode === "playlist_detail"
+    property string playlistFilterText: ""
     width: parent ? parent.width : 1240
-    height: 56
+    height: 54
     z: 100
-    color: "#f9fafc"
-    border.color: "#121f2937"
-    border.width: 1
+    color: "transparent"
+    border.width: 0
 
     signal searchTriggered(string query)
+    signal playlistFilterChanged(string query)
+
+    onInPlaylistModeChanged: {
+        if (inPlaylistMode) {
+            searchInput.text = playlistFilterText
+        } else {
+            searchInput.text = ""
+        }
+    }
+    onPlaylistFilterTextChanged: {
+        if (inPlaylistMode && searchInput.text !== playlistFilterText)
+            searchInput.text = playlistFilterText
+    }
 
     // 无边框窗口不会由系统自动提供标题栏拖动。把标题栏空白区域交给
     // QWindow.startSystemMove()，并保留后绘制控件的点击优先级。
@@ -26,86 +41,118 @@ Rectangle {
     }
 
     RowLayout {
+        id: trafficGroup
+        property bool groupHovered: trafficGroupHover.hovered
         z: 20
         anchors.left: parent.left
         anchors.leftMargin: 20
         anchors.verticalCenter: parent.verticalCenter
         spacing: 8
-        TrafficButton { baseColor: "#ff736a"; onClicked: bridge.window_close() }
-        TrafficButton { baseColor: "#f5c45b"; onClicked: bridge.window_minimize() }
-        TrafficButton { baseColor: "#69c77d"; onClicked: bridge.window_maximize() }
+        HoverHandler { id: trafficGroupHover }
+        TrafficButton { baseColor: "#ff5f57"; glyph: "×"; glyphColor: "#4d0000"; showGlyph: trafficGroup.groupHovered; onClicked: bridge.window_close() }
+        TrafficButton { baseColor: "#febc2e"; glyph: "−"; glyphColor: "#5c3b00"; showGlyph: trafficGroup.groupHovered; onClicked: bridge.window_minimize() }
+        TrafficButton { baseColor: "#28c840"; glyph: "+"; glyphColor: "#004d00"; showGlyph: trafficGroup.groupHovered; onClicked: bridge.window_maximize() }
     }
 
-    RowLayout {
-        z: 10
-        anchors.left: parent.left
-        anchors.leftMargin: 202
-        anchors.verticalCenter: parent.verticalCenter
-        spacing: 8
-        visible: titleBar.width >= 1080
-        Rectangle {
-            width: 24; height: 24; radius: 8; color: "#263246"
-            scale: brandMouse.containsMouse ? 1.06 : 1
-            Behavior on scale { NumberAnimation { duration: 180; easing.type: Easing.OutBack } }
-            AppIcon { anchors.centerIn: parent; name: "music"; color: "white"; width: 14; height: 14; strokeWidth: 2.4 }
-            MouseArea { id: brandMouse; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
-        }
-        Text { text: "Beta Music Player"; color: "#253044"; font.pixelSize: 14; font.weight: Font.DemiBold }
-    }
-
-    Rectangle {
+    Item {
         id: searchBox
         z: 10
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.verticalCenter: parent.verticalCenter
         width: Math.min(500, Math.max(titleBar.width < 1080 ? 260 : 280,
                                      titleBar.width - 740))
-        height: 34
-        radius: 17
-        color: searchInput.activeFocus ? "#ffffff" : "#e8ffffff"
-        border.color: searchInput.activeFocus ? "#40263246" : "#141f2937"
-        scale: searchInput.activeFocus ? 1.01 : 1
-        Behavior on color { ColorAnimation { duration: 180 } }
-        Behavior on border.color { ColorAnimation { duration: 180 } }
-        Behavior on scale { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+        height: 32
 
-        AppIcon { anchors.left: parent.left; anchors.leftMargin: 13; anchors.verticalCenter: parent.verticalCenter; name: "search"; color: "#93a0b2"; width: 15; height: 15 }
+        GlassSurface {
+            anchors.fill: parent
+            radius: 16
+            variant: searchInput.activeFocus ? "pill" : "inset"
+            active: searchInput.activeFocus
+            hovered: searchInput.activeFocus
+        }
+
+        AppIcon { anchors.left: parent.left; anchors.leftMargin: 13; anchors.verticalCenter: parent.verticalCenter; name: "search"; color: titleBar.inPlaylistMode ? "#fa2d48" : titleBar.tc.textMuted; width: 15; height: 15 }
         TextInput {
             id: searchInput
             anchors.left: parent.left; anchors.leftMargin: 34
-            anchors.right: parent.right; anchors.rightMargin: 14
+            anchors.right: parent.right; anchors.rightMargin: searchInput.text.length > 0 ? 32 : 14
             anchors.verticalCenter: parent.verticalCenter
-            color: "#253044"; font.pixelSize: 12; clip: true; selectByMouse: true
+            color: titleBar.tc.textPrimary; font.pixelSize: 12; clip: true; selectByMouse: true
+            onTextChanged: {
+                if (titleBar.inPlaylistMode)
+                    titleBar.playlistFilterChanged(text)
+            }
             onAccepted: {
+                if (titleBar.inPlaylistMode) {
+                    titleBar.playlistFilterChanged(text)
+                    focus = false
+                    return
+                }
                 if (text.trim().length > 0) {
                     titleBar.searchTriggered(text.trim())
                     focus = false
                 }
             }
-            Keys.onEscapePressed: searchInput.focus = false
+            Keys.onEscapePressed: {
+                if (titleBar.inPlaylistMode && text.length > 0) {
+                    text = ""
+                    titleBar.playlistFilterChanged("")
+                }
+                searchInput.focus = false
+            }
         }
         Text {
-            anchors.left: parent.left; anchors.leftMargin: 34; anchors.verticalCenter: parent.verticalCenter
-            text: "搜索歌曲、歌手或专辑 (按回车搜索)..."
-            color: "#a1a8b4"; font.pixelSize: 12
+            anchors.left: parent.left; anchors.leftMargin: 34
+            anchors.right: parent.right; anchors.rightMargin: 14
+            anchors.verticalCenter: parent.verticalCenter
+            text: titleBar.inPlaylistMode
+                  ? ("在「" + ((bridge.playlistDetail && bridge.playlistDetail.name) || "当前歌单") + "」内搜索歌曲、歌手...")
+                  : "搜索歌曲、歌手或专辑 (按回车搜索)..."
+            color: "#8e8e98"; font.pixelSize: 12; elide: Text.ElideRight
             visible: searchInput.text.length === 0 && !searchInput.inputMethodComposing && searchInput.displayText.length === 0
         }
+        Rectangle {
+            visible: searchInput.text.length > 0
+            anchors.right: parent.right; anchors.rightMargin: 7
+            anchors.verticalCenter: parent.verticalCenter
+            width: 18; height: 18; radius: 9
+            color: clearSearchHit.containsMouse ? (bridge.darkMode ? "#2cffffff" : "#18000000") : "transparent"
+            AppIcon { anchors.centerIn: parent; name: "x"; color: titleBar.tc.textMuted; width: 11; height: 11 }
+            MouseArea {
+                id: clearSearchHit
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: {
+                    searchInput.text = ""
+                    if (titleBar.inPlaylistMode) titleBar.playlistFilterChanged("")
+                }
+            }
+        }
 
-        // 搜索历史下拉（对齐原版 TitleBar 的 search-history popover）
+        // 搜索历史下拉（仅在非歌单筛选模式下展示，带平滑滑落与渐显动画）
         Rectangle {
             id: historyPopover
+            readonly property bool shown: !titleBar.inPlaylistMode && searchInput.activeFocus && historyPopover.historyModel.length > 0
             anchors.top: parent.bottom
             anchors.topMargin: 8
             anchors.left: parent.left
             anchors.right: parent.right
             height: Math.min(46 + historyPopover.historyModel.length * 34, 246)
-            radius: 16
-            color: "#ffffff"
-            border.color: "#141f2937"
+            radius: 14
+            color: bridge.darkMode ? "#222225" : "#ffffff"
+            border.color: bridge.darkMode ? "#16ffffff" : "#12000000"
             border.width: 1
             clip: true
-            visible: searchInput.activeFocus && historyPopover.historyModel.length > 0
+            opacity: shown ? 1.0 : 0.0
+            visible: opacity > 0.01
+            enabled: shown
             z: 200
+            transform: Translate {
+                y: historyPopover.shown ? 0 : -6
+                Behavior on y { NumberAnimation { duration: 170; easing.type: Easing.OutCubic } }
+            }
+            Behavior on opacity { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
             property var historyModel: bridge.searchHistory
 
             RowLayout {
@@ -142,14 +189,14 @@ Rectangle {
                     width: historyList.width
                     height: 32
                     radius: 16
-                    color: histHover.containsMouse ? "#e9edf3" : "#f4f5f7"
+                    color: histHover.containsMouse ? titleBar.tc.inset : titleBar.tc.insetSubtle
                     RowLayout {
                         z: 1
                         anchors.fill: parent
                         anchors.leftMargin: 12; anchors.rightMargin: 10
                         spacing: 7
-                        AppIcon { name: "clock"; color: "#a1a8b4"; width: 12; height: 12 }
-                        Text { Layout.fillWidth: true; text: modelData; color: "#536074"; font.pixelSize: 12; elide: Text.ElideRight }
+                        AppIcon { name: "clock"; color: titleBar.tc.textMuted; width: 12; height: 12 }
+                        Text { Layout.fillWidth: true; text: modelData; color: titleBar.tc.textBody; font.pixelSize: 12; elide: Text.ElideRight }
                         Text {
                             text: "×"
                             color: delArea.containsMouse ? "#e11d48" : "#a1a8b4"
@@ -183,12 +230,51 @@ Rectangle {
         anchors.verticalCenter: parent.verticalCenter
         spacing: 8
 
+        // 深浅主题一键切换液态玻璃圆钮
+        Item {
+            Layout.preferredWidth: 30
+            Layout.preferredHeight: 30
+            scale: themeBtnMouse.pressed ? 0.94 : 1.0
+            Behavior on scale { NumberAnimation { duration: 100; easing.type: Easing.OutCubic } }
+
+            GlassSurface {
+                anchors.fill: parent
+                radius: 15
+                variant: "button"
+                hovered: themeBtnMouse.containsMouse
+                pressed: themeBtnMouse.pressed
+            }
+
+            AppIcon {
+                id: themeIcon
+                anchors.centerIn: parent
+                name: bridge.darkMode ? "sun" : "moon"
+                color: bridge.darkMode ? "#e4e4ec" : "#5a5a64"
+                width: 14
+                height: 14
+                rotation: bridge.darkMode ? 180 : 0
+                Behavior on rotation { NumberAnimation { duration: 360; easing.type: Easing.OutBack } }
+                Behavior on color { ColorAnimation { duration: 200 } }
+            }
+
+            MouseArea {
+                id: themeBtnMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: bridge.toggle_theme()
+                ToolTip.visible: containsMouse
+                ToolTip.text: bridge.darkMode ? "切换至浅色模式" : "切换至深色模式"
+                ToolTip.delay: 300
+            }
+        }
+
         PlatformPill {
             platformKey: bridge.platform
             title: bridge.platform === "qq" ? "QQ 音乐" : bridge.platform === "local" ? "本地音乐" : "网易云"
-            accent: bridge.platform === "qq" ? "#059669" : bridge.platform === "local" ? "#7c3aed" : "#e11d48"
-            borderColor: bridge.platform === "qq" ? "#a7f3d0" : bridge.platform === "local" ? "#ddd6fe" : "#fecdd3"
-            background: bridge.platform === "qq" ? "#ecfdf5" : bridge.platform === "local" ? "#f5f3ff" : "#fff1f2"
+            accent: bridge.platform === "qq" ? "#10b981" : bridge.platform === "local" ? "#8b5cf6" : "#fa2d48"
+            borderColor: bridge.darkMode ? "#16ffffff" : "#12000000"
+            background: bridge.darkMode ? "#242428" : "#ffffff"
             onClicked: {
                 var platforms = ["netease", "qq"]
                 var next = (platforms.indexOf(bridge.platform) + 1) % platforms.length
@@ -196,51 +282,56 @@ Rectangle {
             }
         }
 
-        Rectangle {
+        Item {
             id: accountButton
             readonly property var currentAcc: (bridge.accounts && bridge.accounts[bridge.platform]) || bridge.account || ({})
             readonly property bool isLoggedIn: !!(currentAcc && currentAcc.nickname)
 
-            Layout.preferredHeight: 28
+            Layout.preferredHeight: 30
             Layout.preferredWidth: Math.max(92, accountRow.implicitWidth + 24)
-            radius: 14
-            color: accountButton.isLoggedIn
-                   ? (accountMouse.containsMouse ? "#f8fafc" : "#ffffff")
-                   : (accountMouse.containsMouse ? "#2d3748" : "#1e293b")
-            border.width: 1
-            border.color: accountButton.isLoggedIn ? "#e2e8f0" : "#334155"
             scale: accountMouse.pressed ? 0.96 : 1
-            Behavior on color { ColorAnimation { duration: 150 } }
             Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+
+            GlassSurface {
+                anchors.fill: parent
+                radius: 15
+                variant: "button"
+                active: accountButton.isLoggedIn
+                hovered: accountMouse.containsMouse
+                pressed: accountMouse.pressed
+            }
 
             Row {
                 id: accountRow
                 anchors.centerIn: parent
                 spacing: 6
 
-                Rectangle {
+                Item {
                     visible: accountButton.isLoggedIn
                     anchors.verticalCenter: parent.verticalCenter
                     width: 20
                     height: 20
-                    radius: 10
-                    color: "#f1f5f9"
-                    antialiasing: true
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: 10
+                        visible: !accountAvatar.visible
+                        color: bridge.darkMode ? "#2c2c30" : "#e6e6ea"
+                        AppIcon {
+                            anchors.centerIn: parent
+                            name: "user"
+                            color: "#94a3b8"
+                            width: 11
+                            height: 11
+                        }
+                    }
                     RoundedImage {
                         id: accountAvatar
                         anchors.fill: parent
                         source: accountButton.currentAcc.avatarUrl || ""
                         radius: 10
-                        preferredSourceSize: 64
+                        preferredSourceSize: 80
                         visible: source !== ""
-                    }
-                    AppIcon {
-                        anchors.centerIn: parent
-                        name: "user"
-                        color: "#94a3b8"
-                        width: 11
-                        height: 11
-                        visible: !accountAvatar.visible
+                        fallbackColor: "transparent"
                     }
                 }
 
@@ -248,7 +339,7 @@ Rectangle {
                     visible: !accountButton.isLoggedIn
                     anchors.verticalCenter: parent.verticalCenter
                     name: "user"
-                    color: "#cbd5e1"
+                    color: bridge.darkMode ? "#c8c8d0" : "#5a5a64"
                     width: 13
                     height: 13
                     strokeWidth: 2
@@ -259,7 +350,7 @@ Rectangle {
                     text: accountButton.isLoggedIn
                           ? accountButton.currentAcc.nickname
                           : titleBar.defaultLoginText(bridge.platform)
-                    color: accountButton.isLoggedIn ? "#1e293b" : "#ffffff"
+                    color: bridge.darkMode ? "#e4e4ea" : "#222226"
                     font.pixelSize: 11
                     font.weight: Font.DemiBold
                     elide: Text.ElideRight
@@ -270,7 +361,7 @@ Rectangle {
                     visible: accountButton.isLoggedIn
                     anchors.verticalCenter: parent.verticalCenter
                     name: "log-out"
-                    color: "#64748b"
+                    color: bridge.darkMode ? "#9ca3af" : "#64748b"
                     width: 12
                     height: 12
                     strokeWidth: 2
@@ -289,13 +380,26 @@ Rectangle {
 
     component TrafficButton: Rectangle {
         id: traffic
-        property color baseColor: "#ff736a"
+        property color baseColor: "#ff5f57"
+        property string glyph: ""
+        property color glyphColor: "#40000000"
+        property bool showGlyph: false
         signal clicked()
-        width: 14; height: 14; radius: 7
-        color: trafficMouse.containsMouse ? Qt.lighter(baseColor, 1.08) : baseColor
-        scale: trafficMouse.pressed ? 0.82 : trafficMouse.containsMouse ? 1.08 : 1
+        width: 13; height: 13; radius: 6.5
+        color: trafficMouse.containsMouse ? Qt.lighter(baseColor, 1.06) : baseColor
+        scale: trafficMouse.pressed ? 0.84 : trafficMouse.containsMouse ? 1.08 : 1
         Behavior on color { ColorAnimation { duration: 120 } }
-        Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutBack } }
+        Behavior on scale { NumberAnimation { duration: 130; easing.type: Easing.OutBack } }
+        Text {
+            anchors.centerIn: parent
+            anchors.verticalCenterOffset: -0.5
+            text: traffic.glyph
+            color: traffic.glyphColor
+            font.pixelSize: 9
+            font.bold: true
+            opacity: traffic.showGlyph ? 0.82 : 0.0
+            Behavior on opacity { NumberAnimation { duration: 110 } }
+        }
         MouseArea {
             id: trafficMouse
             anchors.fill: parent
@@ -303,12 +407,12 @@ Rectangle {
             acceptedButtons: Qt.LeftButton
             preventStealing: true
             cursorShape: Qt.PointingHandCursor
-            onPressed: mouse.accepted = true
+            onPressed: function(mouse) { mouse.accepted = true }
             onClicked: traffic.clicked()
         }
     }
 
-    component PlatformPill: Rectangle {
+    component PlatformPill: Item {
         id: pill
         property string platformKey: "netease"
         property string title: "网易云"
@@ -316,20 +420,23 @@ Rectangle {
         property color borderColor: "#fecdd3"
         property color background: "#fff1f2"
         signal clicked()
-        Layout.preferredHeight: 28
-        Layout.preferredWidth: Math.max(68, pillRow.implicitWidth + 24)
-        radius: 14
-        color: pillMouse.containsMouse ? Qt.lighter(background, 1.03) : background
-        border.color: borderColor
-        border.width: 1
-        scale: pillMouse.pressed ? 0.95 : pillMouse.containsMouse ? 1.035 : 1
-        Behavior on color { ColorAnimation { duration: 150 } }
-        Behavior on scale { NumberAnimation { duration: 140; easing.type: Easing.OutBack } }
+        Layout.preferredHeight: 30
+        Layout.preferredWidth: Math.max(72, pillRow.implicitWidth + 24)
+        scale: pillMouse.pressed ? 0.95 : 1.0
+        Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+
+        GlassSurface {
+            anchors.fill: parent
+            radius: 15
+            variant: "button"
+            hovered: pillMouse.containsMouse
+            pressed: pillMouse.pressed
+        }
 
         Row {
             id: pillRow
             anchors.centerIn: parent
-            spacing: 5
+            spacing: 6
             Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
                 width: 6
@@ -341,9 +448,9 @@ Rectangle {
                 id: pillText
                 anchors.verticalCenter: parent.verticalCenter
                 text: pill.title
-                color: pill.accent
+                color: bridge.darkMode ? "#e4e4ea" : "#222226"
                 font.pixelSize: 11
-                font.weight: Font.Bold
+                font.weight: Font.Medium
             }
         }
         MouseArea {

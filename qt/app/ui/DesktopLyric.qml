@@ -26,18 +26,16 @@ Window {
     readonly property var preferences: bridge.settings
     readonly property bool isPlaying: bridge.isPlaying
     readonly property bool locked: preferences.desktopLyricLocked === true
-    readonly property bool glassAlwaysOn: preferences.desktopLyricGlass === true
     readonly property int paletteIndex: Math.max(0, Math.min(4, Number(preferences.desktopLyricColor || 0)))
     readonly property int primaryFontSize: preferences.desktopLyricFontSize === "large" ? 34
                                          : preferences.desktopLyricFontSize === "small" ? 23 : 28
     readonly property int secondaryFontSize: Math.max(14, Math.round(primaryFontSize * 0.54))
     readonly property int effectiveOffsetMs: 250 + bridge.lyricOffset
 
-    // 封面随色（主色调提亮，保证在任意桌面上清晰发光）
+    // 封面随色（主色调提亮，保证在任意桌面上清晰）
     readonly property color coverRaw: bridge.fluidColors && bridge.fluidColors.length > 0
                                       ? bridge.fluidColors[0] : "#60a5fa"
     readonly property color coverLight: Qt.lighter(coverRaw, 1.55)
-    readonly property color coverDarkTint: Qt.rgba(coverRaw.r * 0.16, coverRaw.g * 0.16, coverRaw.b * 0.20, 0.78)
 
     // 5 套主题色：[0 封面随色, 1 纯净雪白, 2 琥珀流金, 3 薄荷霓虹, 4 晴空冰蓝]
     readonly property var themeNames: ["封面随色", "纯净雪白", "琥珀流金", "薄荷霓虹", "晴空冰蓝"]
@@ -53,14 +51,8 @@ Window {
                                           : paletteIndex === 1 ? "#d6f8fafc"
                                           : paletteIndex === 2 ? "#dcfef3c7"
                                           : paletteIndex === 3 ? "#dcd1fae5" : "#dcdbeafe"
-    readonly property color shellTint: paletteIndex === 0 ? coverDarkTint
-                                     : paletteIndex === 1 ? "#c4111622"
-                                     : paletteIndex === 2 ? "#c4241a0d"
-                                     : paletteIndex === 3 ? "#c40a211d" : "#c40d1b2e"
-    readonly property color accentDotColor: paletteIndex === 0 ? coverLight : activeWordColor
 
     readonly property bool isHovered: !root.locked && (windowHover.hovered || toolbarHover.hovered)
-    readonly property bool showGlassShell: root.isHovered || root.glassAlwaysOn
 
     // 平滑 60fps 逐字时钟（仅在窗口可见且播放时运行，隐藏或暂停 0 开销）
     property real karaokeClockMs: bridge.positionMs + effectiveOffsetMs
@@ -206,7 +198,7 @@ Window {
         }
     }
 
-    // 窗口根容器
+    // 窗口根容器（纯悬浮无背景框，仅保留清晰歌词与悬停迷你播控条）
     Item {
         id: frame
         anchors.fill: parent
@@ -215,36 +207,6 @@ Window {
         HoverHandler {
             id: windowHover
             enabled: !root.locked
-        }
-
-        // 1. 悬浮毛玻璃胶囊底板（平时隐藏，悬停或开启常驻背景时平滑淡入）
-        Rectangle {
-            id: glassShell
-            anchors.fill: parent
-            radius: 26
-            color: root.shellTint
-            opacity: root.isHovered ? 0.96 : (root.glassAlwaysOn ? 0.78 : 0.0)
-            scale: root.showGlassShell ? 1.0 : 0.975
-            border.width: 1
-            border.color: root.isHovered ? "#36ffffff" : "#1cffffff"
-
-            Behavior on opacity { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
-            Behavior on scale { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
-            Behavior on color { ColorAnimation { duration: 900; easing.type: Easing.InOutCubic } }
-
-            // 顶部柔光高光带
-            Rectangle {
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.top: parent.top
-                anchors.margins: 1
-                height: parent.height * 0.48
-                radius: 25
-                gradient: Gradient {
-                    GradientStop { position: 0.0; color: "#1cffffff" }
-                    GradientStop { position: 1.0; color: "#00ffffff" }
-                }
-            }
         }
 
         // 拖动区域（空白处拖动窗口位置）
@@ -256,148 +218,83 @@ Window {
             onPressed: root.startSystemMove()
         }
 
-        // 2. 顶部悬停控制栏（仅悬停时滑出，保持平时极致纯净）
+        // 2. 顶部居中紧凑悬浮控制胶囊（仅悬停时平滑淡入，去掉假音律柱与重复歌名栏）
         Item {
             id: toolbarWrap
-            anchors.left: parent.left
-            anchors.right: parent.right
+            anchors.horizontalCenter: parent.horizontalCenter
             anchors.top: parent.top
-            anchors.leftMargin: 18
-            anchors.rightMargin: 18
-            anchors.topMargin: 10
+            anchors.topMargin: 6
+            width: pillRow.implicitWidth + 22
             height: 32
             z: 20
             opacity: root.isHovered ? 1.0 : 0.0
             enabled: root.isHovered
             transform: Translate {
-                y: root.isHovered ? 0 : -6
-                Behavior on y { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+                y: root.isHovered ? 0 : -5
+                Behavior on y { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
             }
-            Behavior on opacity { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+            Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
 
             HoverHandler {
                 id: toolbarHover
                 enabled: !root.locked
             }
 
-            RowLayout {
+            Rectangle {
                 anchors.fill: parent
-                spacing: 8
+                radius: 16
+                color: "#d818181c"
+                border.width: 1
+                border.color: "#1cffffff"
+            }
 
-                // 左侧：迷你封面 + 跳动音律条 + 歌名
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 8
+            Row {
+                id: pillRow
+                anchors.centerIn: parent
+                spacing: 6
 
-                    RoundedImage {
-                        Layout.preferredWidth: 22
-                        Layout.preferredHeight: 22
-                        radius: 6
-                        source: root.song && root.song.cover ? root.song.cover : ""
-                        preferredSourceSize: 64
-                        fallbackColor: "#26ffffff"
-                    }
+                ToolBtn { iconName: "apple-prev"; iconFill: "#ffffff"; iconSize: 13; tip: "上一首"; onClicked: bridge.prev() }
+                ToolBtn {
+                    iconName: root.isPlaying ? "apple-pause" : "apple-play"
+                    iconFill: "#ffffff"
+                    iconSize: 15
+                    tip: root.isPlaying ? "暂停" : "播放"
+                    onClicked: bridge.toggle_play()
+                }
+                ToolBtn { iconName: "apple-next"; iconFill: "#ffffff"; iconSize: 13; tip: "下一首"; onClicked: bridge.next() }
 
-                    // 迷你 3 柱动态律动指示器
-                    Row {
-                        spacing: 2
-                        Layout.alignment: Qt.AlignVCenter
-                        height: 12
-                        Repeater {
-                            model: 3
-                            delegate: Rectangle {
-                                required property int index
-                                width: 2.5
-                                radius: 1.2
-                                anchors.bottom: parent.bottom
-                                color: root.accentDotColor
-                                height: root.isPlaying ? barHeight : 4
-                                property real barHeight: 4
-                                SequentialAnimation on barHeight {
-                                    running: root.visible && root.isPlaying && root.isHovered
-                                    loops: Animation.Infinite
-                                    NumberAnimation {
-                                        from: 3
-                                        to: index === 1 ? 12 : (index === 0 ? 9 : 10)
-                                        duration: 280 + index * 95
-                                        easing.type: Easing.InOutSine
-                                    }
-                                    NumberAnimation {
-                                        from: index === 1 ? 12 : (index === 0 ? 9 : 10)
-                                        to: 3
-                                        duration: 260 + index * 85
-                                        easing.type: Easing.InOutSine
-                                    }
-                                }
-                            }
-                        }
-                    }
+                Rectangle { width: 1; height: 13; anchors.verticalCenter: parent.verticalCenter; color: "#22ffffff" }
 
-                    Text {
-                        Layout.fillWidth: true
-                        text: (root.song && root.song.name ? root.song.name : "Beta Music Player")
-                              + (root.song && root.song.artist ? " · " + root.song.artist : "")
-                        color: "#d8e2ee"
-                        font.pixelSize: 11
-                        font.weight: Font.Medium
-                        elide: Text.ElideRight
+                ToolBtn {
+                    iconName: "palette"
+                    tip: "配色：" + root.themeNames[root.paletteIndex]
+                    onClicked: bridge.set_setting_value("desktopLyricColor", (root.paletteIndex + 1) % 5)
+                }
+                ToolBtn {
+                    iconName: "type"
+                    tip: "字号：" + (root.preferences.desktopLyricFontSize === "large" ? "大" : root.preferences.desktopLyricFontSize === "small" ? "小" : "中")
+                    onClicked: bridge.set_setting_value("desktopLyricFontSize",
+                        root.preferences.desktopLyricFontSize === "small" ? "normal"
+                        : root.preferences.desktopLyricFontSize === "large" ? "small" : "large")
+                }
+                ToolBtn {
+                    iconName: root.locked ? "lock" : "unlock"
+                    tip: "锁定鼠标穿透（托盘菜单解锁）"
+                    onClicked: {
+                        var nextLocked = !root.locked
+                        bridge.set_desktop_lyric_locked(nextLocked)
+                        if (nextLocked) bridge.show_toast("桌面歌词已锁定穿透，可在托盘菜单解锁")
                     }
                 }
-
-                // 右侧：播放控制 + 外观切换 + 锁定 + 关闭
-                Row {
-                    spacing: 4
-                    Layout.alignment: Qt.AlignVCenter
-
-                    ToolBtn { iconName: "skip-back"; iconFill: "#ffffff"; tip: "上一首"; onClicked: bridge.prev() }
-                    ToolBtn {
-                        iconName: root.isPlaying ? "pause" : "play"
-                        iconFill: "#ffffff"
-                        accent: true
-                        tip: root.isPlaying ? "暂停" : "播放"
-                        onClicked: bridge.toggle_play()
-                    }
-                    ToolBtn { iconName: "skip-forward"; iconFill: "#ffffff"; tip: "下一首"; onClicked: bridge.next() }
-
-                    Rectangle { width: 1; height: 14; anchors.verticalCenter: parent.verticalCenter; color: "#26ffffff" }
-
-                    ToolBtn {
-                        iconName: "palette"
-                        tip: "主题色：" + root.themeNames[root.paletteIndex] + "（点击切换）"
-                        onClicked: bridge.set_setting_value("desktopLyricColor", (root.paletteIndex + 1) % 5)
-                    }
-                    ToolBtn {
-                        iconName: "type"
-                        tip: "字号：" + (root.preferences.desktopLyricFontSize === "large" ? "大" : root.preferences.desktopLyricFontSize === "small" ? "小" : "中")
-                        onClicked: bridge.set_setting_value("desktopLyricFontSize",
-                            root.preferences.desktopLyricFontSize === "small" ? "normal"
-                            : root.preferences.desktopLyricFontSize === "large" ? "small" : "large")
-                    }
-                    ToolBtn {
-                        iconName: "layers"
-                        active: root.glassAlwaysOn
-                        tip: root.glassAlwaysOn ? "背景：常驻玻璃胶囊（点击切为纯悬浮）" : "背景：纯悬浮无框（点击常驻胶囊）"
-                        onClicked: bridge.set_setting("desktopLyricGlass", !root.glassAlwaysOn)
-                    }
-                    ToolBtn {
-                        iconName: root.locked ? "lock" : "unlock"
-                        tip: "锁定鼠标穿透（可在系统托盘菜单解锁）"
-                        onClicked: {
-                            var nextLocked = !root.locked
-                            bridge.set_desktop_lyric_locked(nextLocked)
-                            if (nextLocked) bridge.show_toast("桌面歌词已锁定穿透，可在右下角托盘菜单解锁")
-                        }
-                    }
-                    ToolBtn {
-                        iconName: "x"
-                        tip: "关闭桌面歌词"
-                        onClicked: bridge.toggle_desktop_lyric()
-                    }
+                ToolBtn {
+                    iconName: "x"
+                    tip: "关闭桌面歌词"
+                    onClicked: bridge.toggle_desktop_lyric()
                 }
             }
         }
 
-        // 3. 歌词舞台（主歌词双缓冲弹性切行 + 逐字扫光 + 副行翻译/下一句）
+        // 3. 歌词舞台（干净居中双行排版 + 逐字扫光）
         Item {
             id: lyricStage
             anchors.left: parent.left
@@ -406,20 +303,18 @@ Window {
             anchors.bottom: parent.bottom
             anchors.leftMargin: 28
             anchors.rightMargin: 28
-            anchors.topMargin: root.isHovered ? 44 : 20
-            anchors.bottomMargin: 16
+            anchors.topMargin: 42
+            anchors.bottomMargin: 12
 
-            Behavior on anchors.topMargin { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
-
-            // 前奏 3 点呼吸倒计时
+            // 前奏 3 点极简倒计时（克制小圆点）
             Row {
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.top: parent.top
-                anchors.topMargin: 2
-                spacing: 8
+                anchors.topMargin: 0
+                spacing: 7
                 visible: opacity > 0.01
-                opacity: root.showPreludeDots ? 1.0 : 0.0
-                Behavior on opacity { NumberAnimation { duration: 260 } }
+                opacity: root.showPreludeDots ? 0.9 : 0.0
+                Behavior on opacity { NumberAnimation { duration: 240 } }
 
                 Repeater {
                     model: 3
@@ -427,31 +322,31 @@ Window {
                         required property int index
                         readonly property real threshold: root.preludeEnd * (index + 1) / 3.0
                         readonly property bool lit: root.currentSec >= threshold
-                        width: 7
-                        height: 7
-                        radius: 3.5
-                        color: lit ? root.activeWordColor : "#55ffffff"
-                        scale: lit ? 1.28 : 0.85
+                        width: 5
+                        height: 5
+                        radius: 2.5
+                        color: lit ? root.activeWordColor : "#44ffffff"
+                        scale: lit ? 1.2 : 0.88
                         Behavior on color { ColorAnimation { duration: 220 } }
-                        Behavior on scale { NumberAnimation { duration: 240; easing.type: Easing.OutBack } }
+                        Behavior on scale { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
                     }
                 }
             }
 
-            // 主行双缓冲舞台（带柔光深阴影，白底/黑底壁纸都清晰锐利）
+            // 主行双缓冲舞台（柔和自然阴影，告别生硬粗黑描边）
             Item {
                 id: mainLineHost
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
-                anchors.verticalCenterOffset: -14
-                height: Math.round(root.primaryFontSize * 1.75)
+                anchors.verticalCenterOffset: -10
+                height: Math.round(root.primaryFontSize * 1.7)
 
                 layer.enabled: true
                 layer.effect: MultiEffect {
                     shadowEnabled: true
-                    shadowColor: "#e6050810"
-                    shadowBlur: 0.55
+                    shadowColor: "#b8000000"
+                    shadowBlur: 0.72
                     shadowVerticalOffset: 2
                     shadowHorizontalOffset: 0
                 }
@@ -677,32 +572,31 @@ Window {
         id: btn
         property string iconName: "music"
         property string iconFill: "none"
+        property int iconSize: 13
         property string tip: ""
         property bool accent: false
         property bool active: false
         signal clicked()
 
-        width: accent ? 28 : 26
-        height: accent ? 28 : 26
+        width: 26
+        height: 26
         anchors.verticalCenter: parent ? parent.verticalCenter : undefined
-        radius: width / 2
-        color: accent
-               ? (mouse.pressed ? Qt.darker(root.accentDotColor, 1.15) : mouse.containsMouse ? root.accentDotColor : "#30ffffff")
-               : active
-                 ? "#38ffffff"
-                 : (mouse.pressed ? "#30ffffff" : mouse.containsMouse ? "#24ffffff" : "transparent")
-        scale: mouse.pressed ? 0.90 : mouse.containsMouse ? 1.08 : 1.0
+        radius: 13
+        color: active
+               ? "#28ffffff"
+               : (mouse.pressed ? "#26ffffff" : mouse.containsMouse ? "#18ffffff" : "transparent")
+        scale: mouse.pressed ? 0.90 : 1.0
 
-        Behavior on color { ColorAnimation { duration: 140 } }
-        Behavior on scale { NumberAnimation { duration: 130; easing.type: Easing.OutBack } }
+        Behavior on color { ColorAnimation { duration: 120 } }
+        Behavior on scale { NumberAnimation { duration: 100; easing.type: Easing.OutCubic } }
 
         AppIcon {
             anchors.centerIn: parent
             name: btn.iconName
-            color: btn.accent && mouse.containsMouse ? "#0b0f19" : "#f1f5f9"
-            fillColor: btn.iconFill === "none" ? "none" : (btn.accent && mouse.containsMouse ? "#0b0f19" : btn.iconFill)
-            width: btn.accent ? 13 : 13
-            height: btn.accent ? 13 : 13
+            color: btn.active ? "#ffffff" : (mouse.containsMouse ? "#ffffff" : "#d0d0d8")
+            fillColor: btn.iconFill === "none" ? "none" : (mouse.containsMouse ? "#ffffff" : "#e8e8ee")
+            width: btn.iconSize
+            height: btn.iconSize
         }
 
         MouseArea {

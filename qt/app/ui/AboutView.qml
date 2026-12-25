@@ -1,150 +1,350 @@
+// Cloudy 风格单层毛玻璃关于页：简洁克制，无多余装饰符号与盒中盒嵌套。
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
 ScrollView {
     id: root
+    readonly property var tc: bridge.themeColors
+    readonly property color glassDivider: bridge.darkMode ? "#0dffffff" : "#0b000000"
+
     background: null
     padding: 0
     clip: true
     contentWidth: availableWidth
-    contentHeight: aboutColumn.y + aboutColumn.implicitHeight + 48
+    contentHeight: aboutColumn.y + aboutColumn.implicitHeight + 116
     bottomPadding: 0
     onVisibleChanged: if (visible) contentY = 0
     ScrollBar.vertical: AppScrollBar {}
+    SmoothWheel { flickable: root.contentItem }
 
     ColumnLayout {
         id: aboutColumn
         anchors.horizontalCenter: parent.horizontalCenter
-        width: Math.min(root.availableWidth - 56, 1100)
-        y: 28
-        spacing: 24
+        width: Math.min(root.availableWidth - 48, 860)
+        y: 72
+        spacing: 22
 
+        // 顶部标题行
         RowLayout {
             Layout.fillWidth: true
-            Layout.preferredHeight: 72
+            spacing: 12
+
             ColumnLayout {
                 spacing: 3
-                Text { text: "关于"; color: "#18202d"; font.pixelSize: 30; font.weight: Font.ExtraBold }
-                Text { text: "了解 Beta Music Player 的设计理念与开发者信息"; color: "#929aa7"; font.pixelSize: 13 }
+                Text {
+                    text: "关于"
+                    color: root.tc.textPrimary
+                    font.pixelSize: 28
+                    font.weight: Font.Bold
+                }
+                Text {
+                    text: "Beta Music Player · 轻量原生双平台桌面音乐播放器"
+                    color: root.tc.textMuted
+                    font.pixelSize: 12
+                }
             }
+
             Item { Layout.fillWidth: true }
-            Rectangle {
-                Layout.preferredWidth: Math.max(118, aboutVerRow.implicitWidth + 24); height: 28; radius: 14; color: "#0d1f2937"; border.color: "#141f2937"
-                RowLayout { id: aboutVerRow; anchors.centerIn: parent; spacing: 7
-                    Rectangle {
-                        width: 13; height: 13; radius: 7; border.color: "#ff2d55"; border.width: 2; color: "transparent"
-                        Rectangle { width: 3; height: 3; radius: 2; color: "#ff2d55"; anchors.centerIn: parent }
-                        RotationAnimation on rotation { from: 0; to: 360; duration: 5000; loops: Animation.Infinite; running: root.visible }
-                    }
-                    Text { text: "v" + appVersion + (appVersion.toLowerCase().indexOf("beta") >= 0 ? " 测试版" : " 正式版"); color: "#7d8796"; font.pixelSize: 11; font.weight: Font.DemiBold }
+
+            Item {
+                Layout.preferredWidth: verLabel.implicitWidth + 24
+                Layout.preferredHeight: 28
+                GlassSurface { anchors.fill: parent; radius: 14; variant: "pill"; active: true }
+                Text {
+                    id: verLabel
+                    anchors.centerIn: parent
+                    text: "v" + appVersion
+                    color: root.tc.textSecondary
+                    font.pixelSize: 11
+                    font.weight: Font.DemiBold
                 }
             }
         }
-        Rectangle { Layout.fillWidth: true; height: 1; color: "#141f2937"; Layout.topMargin: -34 }
 
-        SectionCard {
-            Layout.topMargin: -15
-            title: "开发者信息"; iconName: "user"; cardHeight: 192
-            InnerPanel {
-                anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
-                anchors.leftMargin: 24; anchors.rightMargin: 24; anchors.bottomMargin: 24
-                height: 98
-                RowLayout { anchors.fill: parent; anchors.margins: 20; spacing: 16
-                    RoundedImage {
-                        Layout.preferredWidth: 58
-                        Layout.preferredHeight: 58
-                        Layout.alignment: Qt.AlignVCenter
-                        radius: 29
-                        preferredSourceSize: 160
-                        source: Qt.resolvedUrl("developer-avatar.jpg")
-                        fallbackColor: "#e2e8f0"
-                    }
-                    ColumnLayout { Layout.fillWidth: true; spacing: 5
-                        RowLayout { Layout.fillWidth: true; spacing: 8
-                            Text { text: "RubenCampoa"; color: "#253044"; font.pixelSize: 19; font.bold: true }
-                            Rectangle { Layout.preferredWidth: 65; Layout.preferredHeight: 22; radius: 11; color: "#15ff2d55"; border.color: "#40ff2d55"; Text { anchors.centerIn: parent; text: "项目作者"; color: "#ff2d55"; font.pixelSize: 10; font.bold: true } }
-                            Item { Layout.fillWidth: true }
+        // 开发者与开源仓库（单层磨砂玻璃分组面板）
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: 8
+
+            SectionTitle { text: "开发者与项目" }
+
+            GlassGroup {
+                // 开发者行
+                Item {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 82
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 20
+                        anchors.rightMargin: 20
+                        spacing: 14
+
+                        RoundedImage {
+                            Layout.preferredWidth: 48
+                            Layout.preferredHeight: 48
+                            Layout.alignment: Qt.AlignVCenter
+                            radius: 24
+                            preferredSourceSize: 160
+                            source: Qt.resolvedUrl("developer-avatar.jpg")
+                            fallbackColor: root.tc.inset
                         }
-                        Text { Layout.fillWidth: true; text: "喜欢 vibe coding，有创意的高中生 AI 开发者。"; color: "#7d8796"; font.pixelSize: 11; elide: Text.ElideRight }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 3
+
+                            RowLayout {
+                                spacing: 8
+                                Text {
+                                    text: "RubenCampoa"
+                                    color: root.tc.textTitle
+                                    font.pixelSize: 15
+                                    font.weight: Font.Bold
+                                }
+                                Rectangle {
+                                    Layout.preferredWidth: 56
+                                    Layout.preferredHeight: 20
+                                    radius: 10
+                                    color: "#16ff2d55"
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: "作者"
+                                        color: "#ff2d55"
+                                        font.pixelSize: 10
+                                        font.weight: Font.DemiBold
+                                    }
+                                }
+                            }
+
+                            Text {
+                                Layout.fillWidth: true
+                                text: "喜欢 vibe coding，有创意的高中生 AI 开发者。"
+                                color: root.tc.textSecondary
+                                font.pixelSize: 12
+                                elide: Text.ElideRight
+                            }
+                        }
+
+                        ActionButton {
+                            text: "GitHub 主页"
+                            iconName: "github"
+                            onClicked: Qt.openUrlExternally("https://github.com/RubenCampoa")
+                        }
                     }
-                    ActionButton { text: "♧  访问 GitHub 主页  ↗"; Layout.preferredWidth: 170; Layout.alignment: Qt.AlignRight | Qt.AlignVCenter; onClicked: Qt.openUrlExternally("https://github.com/RubenCampoa") }
+                }
+
+                Hairline {}
+
+                // 开源仓库行
+                Item {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 74
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 20
+                        anchors.rightMargin: 20
+                        spacing: 14
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 3
+                            Text {
+                                Layout.fillWidth: true
+                                text: "RubenCampoa / Beta-music-player"
+                                color: root.tc.textTitle
+                                font.pixelSize: 14
+                                font.weight: Font.DemiBold
+                                elide: Text.ElideRight
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                text: "项目代码开源，欢迎反馈问题、提交 Issue 或参与改进。"
+                                color: root.tc.textSecondary
+                                font.pixelSize: 12
+                                elide: Text.ElideRight
+                            }
+                        }
+
+                        ActionButton {
+                            text: "开源仓库"
+                            iconName: "globe"
+                            accent: true
+                            onClicked: Qt.openUrlExternally("https://github.com/RubenCampoa/Beta-music-player")
+                        }
+                    }
                 }
             }
         }
 
-        SectionCard {
-            title: "开源仓库"; iconName: "github"; cardHeight: 180
-            InnerPanel {
-                anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
-                anchors.leftMargin: 24; anchors.rightMargin: 24; anchors.bottomMargin: 24
-                height: 86
-                RowLayout { anchors.fill: parent; anchors.margins: 20; spacing: 16
-                    ColumnLayout { Layout.fillWidth: true; spacing: 6
-                        Text { Layout.fillWidth: true; text: "RubenCampoa / Beta-music-player"; color: "#253044"; font.pixelSize: 15; font.bold: true; elide: Text.ElideRight }
-                        Text { Layout.fillWidth: true; text: "项目代码完全开源，欢迎 Star、提交 Issue 或 Contributing 代码！"; color: "#7d8796"; font.pixelSize: 11; elide: Text.ElideRight }
-                    }
-                    ActionButton { text: "♧  项目 GitHub 仓库  ↗"; Layout.preferredWidth: 170; Layout.alignment: Qt.AlignRight | Qt.AlignVCenter; accent: true; onClicked: Qt.openUrlExternally("https://github.com/RubenCampoa/Beta-music-player") }
+        // 核心特性（单层磨砂列表）
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: 8
+
+            SectionTitle { text: "特性概览" }
+
+            GlassGroup {
+                FeatureRow {
+                    iconName: "palette"
+                    title: "液态磨砂玻璃界面"
+                    detail: "随专辑封面自适应微光底色，搭配通透悬浮播放栏与浅色 / 深色双主题。"
+                }
+                Hairline {}
+                FeatureRow {
+                    iconName: "sparkles"
+                    title: "60FPS 逐字海浪歌词与独立桌面歌词"
+                    detail: "二阶弹簧切行、单 Pass 着色器柔边覆盖，支持 ±60 秒校准与歌词卡片分享。"
+                }
+                Hairline {}
+                FeatureRow {
+                    iconName: "sliders"
+                    title: "原生实时音频 DSP 引擎"
+                    detail: "支持 10 段均衡器、平滑淡入淡出、空间环绕声与跨平台灰歌自动补全。"
                 }
             }
         }
 
-        SectionCard {
-            title: "项目设计与特性"; iconName: "sparkles"; cardHeight: 214
-            RowLayout {
-                anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
-                anchors.leftMargin: 24; anchors.rightMargin: 24; anchors.bottomMargin: 24; spacing: 14
-                FeaturePanel { Layout.fillWidth: true; icon: "♫"; title: "现代视觉风格"; detail: "基于专辑封面主色调渲染流体渐变光斑背景，搭配浅色毛玻璃界面。" }
-                FeaturePanel { Layout.fillWidth: true; icon: "◇"; title: "全景 60FPS 动效歌词"; detail: "GPU 变形、逐字点亮和阶梯景深模糊，让歌词切换保持顺滑。" }
-            }
-        }
-
-        RowLayout { Layout.alignment: Qt.AlignHCenter; spacing: 5
-            Text { text: "Made with"; color: "#a1a8b4"; font.pixelSize: 11 }
-            Text { text: "♥"; color: "#ff2d55"; font.pixelSize: 13 }
-            Text { text: "by RubenCampoa & Open Source Community"; color: "#a1a8b4"; font.pixelSize: 11 }
+        Text {
+            Layout.alignment: Qt.AlignHCenter
+            Layout.topMargin: 6
+            text: "Beta Music Player · Built with Qt 6 & C++17"
+            color: root.tc.textMuted
+            font.pixelSize: 11
         }
     }
 
-    component SectionCard: Rectangle {
-        id: section
-        property string title: ""; property string iconName: "music"; property int cardHeight: 180
-        Layout.fillWidth: true; Layout.preferredHeight: cardHeight; radius: 18
-        color: "#c8ffffff"; border.color: "#141f2937"
-        property bool hovered: sectionMouse.containsMouse
-        transform: Translate { y: section.hovered ? -3 : 0; Behavior on y { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } } }
-        scale: sectionMouse.pressed ? 0.995 : 1
-        Behavior on scale { NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
-        RowLayout { anchors.left: parent.left; anchors.top: parent.top; anchors.leftMargin: 24; anchors.topMargin: 23; spacing: 10
-            AppIcon { name: section.iconName; color: "#ff2d55"; width: 21; height: 21 }
-            Text { text: section.title; color: "#253044"; font.pixelSize: 18; font.bold: true }
-        }
-        MouseArea { id: sectionMouse; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
+    component SectionTitle: Text {
+        color: root.tc.textMuted
+        font.pixelSize: 12
+        font.weight: Font.DemiBold
+        Layout.leftMargin: 6
     }
-    component InnerPanel: Rectangle { radius: 13; color: "#0b1f2937"; border.color: "#141f2937" }
-    component FeaturePanel: Rectangle {
-        id: feature
-        property string icon: ""; property string title: ""; property string detail: ""
-        Layout.preferredHeight: 102; radius: 13; color: "#0b1f2937"; border.color: "#141f2937"
-        RowLayout { anchors.fill: parent; anchors.margins: 18; spacing: 12
-            Text { text: feature.icon; color: "#ff2d55"; font.pixelSize: 20 }
-            ColumnLayout { Layout.fillWidth: true; spacing: 7
-                Text { text: feature.title; color: "#253044"; font.pixelSize: 13; font.bold: true }
-                Text { Layout.fillWidth: true; text: feature.detail; color: "#7d8796"; font.pixelSize: 10; wrapMode: Text.WordWrap; lineHeight: 1.35 }
+
+    component GlassGroup: Item {
+        default property alias content: innerCol.data
+        Layout.fillWidth: true
+        Layout.preferredHeight: innerCol.implicitHeight
+
+        GlassSurface {
+            anchors.fill: parent
+            radius: 14
+            variant: "card"
+        }
+
+        ColumnLayout {
+            id: innerCol
+            anchors.left: parent.left
+            anchors.right: parent.right
+            spacing: 0
+        }
+    }
+
+    component Hairline: Rectangle {
+        Layout.fillWidth: true
+        Layout.leftMargin: 20
+        Layout.rightMargin: 20
+        Layout.preferredHeight: 1
+        color: root.glassDivider
+    }
+
+    component FeatureRow: Item {
+        id: fRow
+        property string iconName: "music"
+        property string title: ""
+        property string detail: ""
+        Layout.fillWidth: true
+        Layout.preferredHeight: 64
+
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 20
+            anchors.rightMargin: 20
+            spacing: 14
+
+            Rectangle {
+                Layout.preferredWidth: 32
+                Layout.preferredHeight: 32
+                radius: 9
+                color: bridge.darkMode ? "#18ffffff" : "#100f172a"
+                AppIcon {
+                    anchors.centerIn: parent
+                    name: fRow.iconName
+                    color: "#ff2d55"
+                    width: 15
+                    height: 15
+                }
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 2
+                Text {
+                    Layout.fillWidth: true
+                    text: fRow.title
+                    color: root.tc.textTitle
+                    font.pixelSize: 13
+                    font.weight: Font.DemiBold
+                    elide: Text.ElideRight
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: fRow.detail
+                    color: root.tc.textSecondary
+                    font.pixelSize: 11
+                    elide: Text.ElideRight
+                }
             }
         }
     }
-    component ActionButton: Rectangle {
+
+    component ActionButton: Item {
         id: action
-        property string text: ""; property bool accent: false; signal clicked()
-        implicitWidth: Math.max(170, actionLabel.implicitWidth + 32)
-        implicitHeight: 36
-        Layout.preferredHeight: 36
-        height: 36; radius: 11; color: accent ? (actionMouse.containsMouse ? "#fa233b" : "#ff2d55") : actionMouse.containsMouse ? "#161f2937" : "#0b1f2937"
-        border.color: accent ? "transparent" : "#161f2937"; scale: actionMouse.pressed ? 0.95 : 1
-        Behavior on color { ColorAnimation { duration: 160 } }
-        Behavior on scale { NumberAnimation { duration: 130; easing.type: Easing.OutBack } }
-        Text { id: actionLabel; anchors.centerIn: parent; text: action.text; color: action.accent ? "white" : "#4b5563"; font.pixelSize: 11; font.bold: action.accent }
-        MouseArea { id: actionMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: action.clicked() }
+        property string text: ""
+        property string iconName: ""
+        property bool accent: false
+        signal clicked()
+
+        Layout.preferredWidth: Math.max(108, btnRow.implicitWidth + 28)
+        Layout.preferredHeight: 34
+        scale: actionMouse.pressed ? 0.96 : 1.0
+        Behavior on scale { NumberAnimation { duration: 100; easing.type: Easing.OutCubic } }
+
+        GlassSurface {
+            anchors.fill: parent
+            radius: 11
+            variant: action.accent ? "accent" : "button"
+            hovered: actionMouse.containsMouse
+            pressed: actionMouse.pressed
+        }
+
+        RowLayout {
+            id: btnRow
+            anchors.centerIn: parent
+            spacing: 6
+            AppIcon {
+                visible: action.iconName !== ""
+                name: action.iconName
+                color: action.accent ? "#ffffff" : root.tc.textBody
+                width: 13
+                height: 13
+            }
+            Text {
+                text: action.text
+                color: action.accent ? "#ffffff" : root.tc.textBody
+                font.pixelSize: 12
+                font.weight: Font.Medium
+            }
+        }
+
+        MouseArea {
+            id: actionMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: action.clicked()
+        }
     }
 }

@@ -1,69 +1,123 @@
-﻿// 原版播放队列：全屏暗色遮罩 + 右侧毛玻璃抽屉。
+﻿// Cloudy 风格悬浮磨砂玻璃播放队列抽屉（浅色/深色自适应）
 import QtQuick
+import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Effects
 
 Item {
     id: root
+    property Item backdropSource: null
     width: parent ? parent.width : 1240
+    readonly property var tc: bridge.themeColors
     readonly property var queue: bridge.queueModel
     property var currentSong: bridge.currentSong
+    readonly property color fgPrimary: bridge.darkMode ? "#f2f2f4" : "#161618"
+    readonly property color fgMuted: bridge.darkMode ? "#8e8e96" : "#787882"
 
     function duration(seconds) {
         var value = Math.floor(seconds || 0)
         return Math.floor(value / 60) + ":" + ((value % 60) < 10 ? "0" : "") + (value % 60)
     }
 
+    // 柔和遮罩
     Rectangle {
         anchors.fill: parent
-        color: "#66000000"
+        color: bridge.darkMode ? "#58000000" : "#340f172a"
         MouseArea { anchors.fill: parent; onClicked: bridge.toggle_queue_drawer() }
     }
 
-    Rectangle {
+    // 右侧悬浮光学液态玻璃抽屉
+    Item {
         id: panel
-        width: 384
+        width: 376
         anchors.right: parent.right
         anchors.top: parent.top
         anchors.bottom: parent.bottom
-        color: "#f212141d"
-        border.color: "#1affffff"
+        anchors.margins: 14
+
+        LiquidGlass {
+            anchors.fill: parent
+            backdropSource: root.backdropSource
+            targetX: panel.x
+            targetY: panel.y
+            radius: 20
+            dark: bridge.darkMode
+            surface: true
+            shadowEnabled: true
+        }
+
+        MouseArea { anchors.fill: parent }
 
         ColumnLayout {
             anchors.fill: parent
             spacing: 0
 
-            Rectangle {
+            // 顶栏
+            Item {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 72
-                color: "transparent"
-                border.color: "#16ffffff"
+                Layout.preferredHeight: 62
 
                 RowLayout {
                     anchors.fill: parent
-                    anchors.leftMargin: 20
-                    anchors.rightMargin: 20
+                    anchors.leftMargin: 18
+                    anchors.rightMargin: 16
                     spacing: 10
-                    AppIcon { name: "list-music"; color: "#fb7185"; width: 22; height: 22 }
+
+                    AppIcon { name: "list-music"; color: "#ff2d55"; width: 18; height: 18 }
+
                     Text {
                         Layout.fillWidth: true
                         text: "播放队列 (" + root.queue.count + ")"
-                        color: "white"
-                        font.pixelSize: 16
-                        font.bold: true
+                        color: root.tc.textTitle
+                        font.pixelSize: 15
+                        font.weight: Font.Bold
                     }
-                    Text {
-                        visible: root.queue.count > 0
-                        text: "清空"
-                        color: clearArea.containsMouse ? "#fb7185" : "#8f98aa"
-                        font.pixelSize: 11
-                        MouseArea { id: clearArea; anchors.fill: parent; hoverEnabled: true; onClicked: bridge.clear_queue() }
-                    }
+
                     Rectangle {
-                        width: 30; height: 30; radius: 15
-                        color: closeArea.containsMouse ? "#30ffffff" : "#18ffffff"
-                        Text { anchors.centerIn: parent; text: "×"; color: "#d9dce5"; font.pixelSize: 18 }
-                        MouseArea { id: closeArea; anchors.fill: parent; hoverEnabled: true; onClicked: bridge.toggle_queue_drawer() }
+                        visible: root.queue.count > 0
+                        Layout.preferredWidth: clearText.implicitWidth + 18
+                        Layout.preferredHeight: 26
+                        radius: 13
+                        color: clearArea.containsMouse ? root.tc.chipHover : "transparent"
+                        Text {
+                            id: clearText
+                            anchors.centerIn: parent
+                            text: "清空"
+                            color: clearArea.containsMouse ? "#ff2d55" : root.tc.textMuted
+                            font.pixelSize: 11
+                            font.weight: Font.Medium
+                        }
+                        MouseArea {
+                            id: clearArea
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: bridge.clear_queue()
+                        }
                     }
+
+                    Rectangle {
+                        width: 28; height: 28; radius: 14
+                        color: closeArea.containsMouse
+                               ? (bridge.darkMode ? "#26ffffff" : "#180f172a")
+                               : (bridge.darkMode ? "#12ffffff" : "#0a0f172a")
+                        AppIcon { anchors.centerIn: parent; name: "x"; color: root.tc.textSecondary; width: 12; height: 12 }
+                        MouseArea {
+                            id: closeArea
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: bridge.toggle_queue_drawer()
+                        }
+                    }
+                }
+
+                Rectangle {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    height: 1
+                    color: bridge.darkMode ? "#16ffffff" : "#120f172a"
                 }
             }
 
@@ -71,55 +125,135 @@ Item {
                 id: queueList
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                Layout.margins: 16
-                spacing: 8
+                Layout.margins: 12
+                spacing: 5
                 clip: true
                 model: root.queue
                 reuseItems: true
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: AppScrollBar {}
+                SmoothWheel { flickable: queueList }
+
+                Connections {
+                    target: bridge
+                    function onQueueDrawerChanged(open) {
+                        if (!open || !root.currentSong || !root.currentSong.id) return
+                        Qt.callLater(function() {
+                            for (var i = 0; i < root.queue.count; ++i) {
+                                var it = root.queue.get(i)
+                                if (it && it.id === root.currentSong.id) {
+                                    queueList.positionViewAtIndex(i, ListView.Center)
+                                    break
+                                }
+                            }
+                        })
+                    }
+                }
 
                 delegate: Rectangle {
                     id: row
+                    required property int index
                     required property var item
-                    property bool current: root.currentSong.id && root.currentSong.id === item.id
+                    property bool current: !!(root.currentSong && root.currentSong.id && root.currentSong.id === item.id)
                     width: queueList.width
-                    height: 62
-                    radius: 13
-                    color: current ? "#26e11d48" : hover.containsMouse ? "#18ffffff" : "#0dffffff"
-                    border.color: current ? "#55e11d48" : "#10ffffff"
+                    height: 58
+                    radius: 12
+                    color: current
+                           ? "#1efa2d48"
+                           : (hover.containsMouse ? (bridge.darkMode ? "#16ffffff" : "#120f172a") : "transparent")
+                    border.color: current ? "#44fa2d48" : "transparent"
+                    border.width: 1
+                    Behavior on color { ColorAnimation { duration: 130 } }
 
                     RowLayout {
                         anchors.fill: parent
-                        anchors.margins: 10
-                        spacing: 11
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 10
+                        spacing: 10
+
                         Rectangle {
-                            width: 42; height: 42; radius: 9; color: "#26303d"; antialiasing: true
+                            Layout.preferredWidth: 40
+                            Layout.preferredHeight: 40
+                            radius: 8
+                            color: root.tc.inset
+                            antialiasing: true
                             RoundedImage { anchors.fill: parent; source: item.cover || ""; radius: 8; preferredSourceSize: 160 }
                             Rectangle { anchors.fill: parent; radius: 8; antialiasing: true; visible: row.current; color: "#66000000" }
-                            Text { anchors.centerIn: parent; visible: row.current; text: bridge.isPlaying ? "▶" : "Ⅱ"; color: "#fb7185"; font.pixelSize: 14; font.bold: true }
+                            NowPlayingBars {
+                                anchors.centerIn: parent
+                                visible: row.current
+                                playing: bridge.isPlaying
+                                color: "#ffffff"
+                            }
                         }
+
                         ColumnLayout {
                             Layout.fillWidth: true
-                            spacing: 3
-                            Text { Layout.fillWidth: true; text: item.name || "未知曲目"; color: row.current ? "#fb7185" : "#edf0f5"; font.pixelSize: 12; font.bold: true; elide: Text.ElideRight }
-                            Text { Layout.fillWidth: true; text: item.artist || "未知歌手"; color: "#80899a"; font.pixelSize: 10; elide: Text.ElideRight }
+                            spacing: 2
+                            Text {
+                                Layout.fillWidth: true
+                                text: item.name || "未知曲目"
+                                color: row.current ? "#ff2d55" : root.tc.textTitle
+                                font.pixelSize: 12
+                                font.weight: Font.DemiBold
+                                elide: Text.ElideRight
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                text: item.artist || "未知歌手"
+                                color: root.tc.textMuted
+                                font.pixelSize: 10
+                                elide: Text.ElideRight
+                            }
                         }
-                        Text { text: root.duration(item.duration); color: "#697386"; font.pixelSize: 10; font.family: "Consolas" }
+
                         Text {
-                            text: "⌫"
-                            color: removeArea.containsMouse ? "#fb7185" : "#687285"
-                            font.pixelSize: 14
-                            MouseArea { id: removeArea; anchors.fill: parent; hoverEnabled: true; onClicked: bridge.remove_queue_index(index) }
+                            text: root.duration(item.duration)
+                            color: root.tc.textMuted
+                            font.pixelSize: 10
+                            font.family: "Consolas"
+                        }
+
+                        Rectangle {
+                            Layout.preferredWidth: 26
+                            Layout.preferredHeight: 26
+                            radius: 13
+                            color: removeArea.containsMouse ? "#1aff2d55" : "transparent"
+                            opacity: hover.containsMouse || removeArea.containsMouse ? 1.0 : 0.45
+                            AppIcon {
+                                anchors.centerIn: parent
+                                name: "x"
+                                color: removeArea.containsMouse ? "#ff2d55" : root.tc.textMuted
+                                width: 11
+                                height: 11
+                            }
+                            MouseArea {
+                                id: removeArea
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: bridge.remove_queue_index(row.index)
+                            }
                         }
                     }
-                    MouseArea { id: hover; anchors.fill: parent; hoverEnabled: true; z: -1; onClicked: bridge.play_queue_index(index) }
+
+                    MouseArea {
+                        id: hover
+                        anchors.fill: parent
+                        anchors.rightMargin: 32
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        z: -1
+                        onClicked: bridge.play_queue_index(row.index)
+                    }
                 }
 
                 ColumnLayout {
                     anchors.centerIn: parent
                     visible: queueList.count === 0
                     spacing: 8
-                    Text { text: "♫"; color: "#3e4655"; font.pixelSize: 40; Layout.alignment: Qt.AlignHCenter }
-                    Text { text: "队列暂无歌曲"; color: "#777f8f"; font.pixelSize: 12; font.bold: true; Layout.alignment: Qt.AlignHCenter }
+                    AppIcon { Layout.alignment: Qt.AlignHCenter; name: "list-music"; color: root.tc.textMuted; width: 30; height: 30 }
+                    Text { text: "队列暂无歌曲"; color: root.tc.textMuted; font.pixelSize: 12; font.weight: Font.Medium; Layout.alignment: Qt.AlignHCenter }
                 }
             }
         }

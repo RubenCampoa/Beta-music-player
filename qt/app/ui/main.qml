@@ -21,6 +21,19 @@ ApplicationWindow {
     property bool showFullLyrics: bridge.fullLyrics
     property bool nativeTitleBarEnabled: !showFullLyrics
     property var settingsData: bridge.settings
+    readonly property var tc: bridge.themeColors
+    property string playlistFilterQuery: ""
+
+    Connections {
+        target: bridge
+        function onViewModeChanged(mode) {
+            if (mode !== "playlist_detail")
+                root.playlistFilterQuery = ""
+        }
+        function onPlaylistDetailChanged() {
+            root.playlistFilterQuery = ""
+        }
+    }
 
     // Keep page state after the first visit, but avoid constructing every
     // view, list and image provider during application startup.
@@ -28,6 +41,7 @@ ApplicationWindow {
         id: lazyPage
         property bool selected: false
         property bool retained: false
+        property bool neverRelease: false
         active: selected || retained
         asynchronous: false
         onLoaded: retained = true
@@ -40,8 +54,8 @@ ApplicationWindow {
             id: releaseTimer
             interval: 45000
             repeat: false
-            running: lazyPage.retained && !lazyPage.selected
-            onTriggered: if (!lazyPage.selected) lazyPage.retained = false
+            running: lazyPage.retained && !lazyPage.selected && !lazyPage.neverRelease
+            onTriggered: if (!lazyPage.selected && !lazyPage.neverRelease) lazyPage.retained = false
         }
     }
 
@@ -62,9 +76,10 @@ ApplicationWindow {
         // The real HWND is rounded by Windows 11 DWM. Keeping the QML shell
         // square prevents two different radii from clipping each other.
         radius: 0
-        color: root.showFullLyrics ? "#070912" : "#f5f6f8"
-        border.color: root.showFullLyrics ? "transparent" : "#1a1f2937"
+        color: root.showFullLyrics ? "#070912" : (bridge.darkMode ? "#161618" : "#f5f5f7")
+        border.color: root.showFullLyrics ? "transparent" : (bridge.darkMode ? "#14ffffff" : "#12000000")
         border.width: 1
+        Behavior on color { ColorAnimation { duration: 200 } }
         clip: true
 
         // ---------- 全屏歌词层 ----------
@@ -128,6 +143,7 @@ ApplicationWindow {
                 sourceComponent: Component {
                     Item {
                         FluidBackground {
+                            id: fullLyricsFluidBg
                             anchors.fill: parent
                             visible: root.settingsData.fluidBackground !== false
                             animationEnabled: root.showFullLyrics
@@ -137,17 +153,19 @@ ApplicationWindow {
                             artworkSource: root.showFullLyrics ? (activeSong.cover || "") : ""
                         }
 
-                        FullLyricsView { anchors.fill: parent }
+                        FullLyricsView {
+                            anchors.fill: parent
+                            backdropSource: fullLyricsFluidBg
+                        }
                     }
                 }
             }
         }
 
-        // ---------- 主界面 ----------
-        ColumnLayout {
+        // ---------- 主界面（Cloudy 风格液态玻璃：封面氛围底 + 通透内容层 + 底部悬浮毛玻璃播放栏） ----------
+        Item {
             id: mainSurface
             anchors.fill: parent
-            spacing: 0
             visible: !root.showFullLyrics || opacity > 0.001
             enabled: !root.showFullLyrics
             opacity: root.showFullLyrics ? 0 : 1
@@ -163,123 +181,207 @@ ApplicationWindow {
                 }
             }
 
-            TitleBar {
-                Layout.fillWidth: true
-                onSearchTriggered: function (query) {
-                    bridge.search(query)
+            // 被底部悬浮玻璃播放栏实时采样模糊的完整底画布
+            Item {
+                id: mainBackdropHost
+                anchors.fill: parent
+
+                // 1. 静态封面模糊取色画布（未播放时纯中性碳灰/云白，播放时平滑融入当前封面柔和模糊色调）
+                StaticCoverBackdrop {
+                    anchors.fill: parent
                 }
-            }
 
-            RowLayout {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                spacing: 0
+                RowLayout {
+                    anchors.fill: parent
+                    spacing: 0
 
-                Sidebar {}
-
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    color: "transparent"
+                    Sidebar {}
 
                     Item {
-                        id: pageHost
-                        anchors.fill: parent
-                        anchors.leftMargin: root.width <= 1040 ? 20 : 32
-                        anchors.rightMargin: root.width <= 1040 ? 20 : 32
-                        anchors.bottomMargin: 0
-                        property int requestedIndex: {
-                            var mode = bridge.viewMode
-                            if (mode === "discover") return 0
-                            if (mode === "browse") return 1
-                            if (mode === "search") return 2
-                            if (mode === "favorites") return 3
-                            if (mode === "local") return 4
-                            if (mode === "playlist_detail") return 5
-                            if (mode === "settings") return 6
-                            if (mode === "about") return 7
-                            if (mode === "notice") return 8
-                            if (mode === "changelog") return 9
-                            return 0
-                        }
-                        property int displayedIndex: requestedIndex
-                        property int transitionDirection: 1
-                        readonly property bool animationsEnabled: root.settingsData.smoothAnimations !== false
+                        id: contentArea
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        clip: true
 
-                        onRequestedIndexChanged: {
-                            if (requestedIndex === displayedIndex)
-                                return
-                            transitionDirection = requestedIndex > displayedIndex ? 1 : -1
-                             if (!animationsEnabled) {
-                                 pageTransition.stop()
-                                 displayedIndex = requestedIndex
-                                 pageStack.opacity = 1
-                                 pageStack.scale = 1
-                                 pageShift.x = 0
-                                 pageShift.y = 0
-                                return
-                            }
-                            pageTransition.restart()
-                        }
-
-                         SequentialAnimation {
-                             id: pageTransition
-                             ParallelAnimation {
-                                 NumberAnimation { target: pageStack; property: "opacity"; to: 0; duration: 420; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.22, 1, 0.36, 1, 1, 1] }
-                                 NumberAnimation { target: pageStack; property: "scale"; to: 0.992; duration: 420; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.22, 1, 0.36, 1, 1, 1] }
-                                 NumberAnimation { target: pageShift; property: "y"; to: -10; duration: 420; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.22, 1, 0.36, 1, 1, 1] }
-                             }
-                             ScriptAction {
-                                 script: function() {
-                                     pageHost.displayedIndex = pageHost.requestedIndex
-                                     pageShift.x = 0
-                                     pageShift.y = 12
-                                     pageStack.scale = 0.988
-                                 }
-                             }
-                             ParallelAnimation {
-                                 NumberAnimation { target: pageShift; property: "y"; to: 0; duration: 420; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.22, 1, 0.36, 1, 1, 1] }
-                                 NumberAnimation { target: pageStack; property: "scale"; to: 1; duration: 420; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.22, 1, 0.36, 1, 1, 1] }
-                                 NumberAnimation { target: pageStack; property: "opacity"; to: 1; duration: 420; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.22, 1, 0.36, 1, 1, 1] }
-                             }
-                         }
-
-                        StackLayout {
-                            id: pageStack
+                        // 带不透明静态封面模糊底的滚动内容层（确保顶部毛玻璃采样 alpha=1，完全遮盖下方锐利文字）
+                        Item {
+                            id: contentScrollLayer
                             anchors.fill: parent
-                            currentIndex: pageHost.displayedIndex
-                            transformOrigin: Item.Center
-                            transform: Translate { id: pageShift }
 
-                            LazyPage {
-                                selected: pageHost.displayedIndex === 0
-                                sourceComponent: Component {
-                                    Item {
-                                        ListenNowView {
-                                            anchors.left: parent.left
-                                            anchors.right: parent.right
-                                            anchors.bottom: parent.bottom
-                                            anchors.top: parent.top
+                            StaticCoverBackdrop {
+                                x: -contentArea.x
+                                y: 0
+                                width: mainBackdropHost.width
+                                height: mainBackdropHost.height
+                            }
+
+                            Item {
+                                id: pageHost
+                                anchors.fill: parent
+                                anchors.leftMargin: root.width <= 1040 ? 20 : 28
+                                anchors.rightMargin: root.width <= 1040 ? 20 : 28
+                                anchors.bottomMargin: 0
+                                property int requestedIndex: {
+                                    var mode = bridge.viewMode
+                                    if (mode === "discover") return 0
+                                    if (mode === "browse") return 1
+                                    if (mode === "search" || mode === "favorites") return 2
+                                    if (mode === "history") return 3
+                                    if (mode === "local") return 4
+                                    if (mode === "playlist_detail") return 5
+                                    if (mode === "settings") return 6
+                                    if (mode === "changelog") return 7
+                                    if (mode === "notice") return 8
+                                    if (mode === "about") return 9
+                                    return 0
+                                }
+                                property int currentPageIndex: requestedIndex
+                                property int transitionDirection: 1
+                                readonly property bool animationsEnabled: root.settingsData.smoothAnimations !== false
+
+                                onRequestedIndexChanged: {
+                                    if (requestedIndex === currentPageIndex)
+                                        return
+                                    transitionDirection = requestedIndex > currentPageIndex ? 1 : -1
+                                    currentPageIndex = requestedIndex
+                                    pageEnterAnim.stop()
+                                    if (!animationsEnabled) {
+                                        pageShift.y = 0
+                                        return
+                                    }
+                                    pageShift.y = transitionDirection * 10
+                                    pageEnterAnim.restart()
+                                }
+
+                                // 纯 GPU 位移瞬切入场（无整树透明合成重绘开销、60fps 极速跟手）
+                                NumberAnimation {
+                                    id: pageEnterAnim
+                                    target: pageShift
+                                    property: "y"
+                                    to: 0
+                                    duration: 185
+                                    easing.type: Easing.OutQuint
+                                }
+
+                                StackLayout {
+                                    id: pageStack
+                                    anchors.fill: parent
+                                    currentIndex: pageHost.currentPageIndex
+                                    transform: Translate { id: pageShift }
+
+                                    LazyPage {
+                                        selected: pageHost.currentPageIndex === 0
+                                        neverRelease: true
+                                        sourceComponent: Component {
+                                            Item { ListenNowView { anchors.fill: parent } }
                                         }
                                     }
+                                    LazyPage { selected: pageHost.currentPageIndex === 1; neverRelease: true; sourceComponent: Component { BrowseView {} } }
+                                    LazyPage { selected: pageHost.currentPageIndex === 2; neverRelease: true; sourceComponent: Component { SearchView {} } }
+                                    LazyPage { selected: pageHost.currentPageIndex === 3; sourceComponent: Component { HistoryView {} } }
+                                    LazyPage { selected: pageHost.currentPageIndex === 4; sourceComponent: Component { LocalMusicView {} } }
+                                    LazyPage {
+                                        selected: pageHost.currentPageIndex === 5
+                                        sourceComponent: Component {
+                                            PlaylistView { filterQuery: root.playlistFilterQuery }
+                                        }
+                                    }
+                                    LazyPage { selected: pageHost.currentPageIndex === 6; sourceComponent: Component { SettingsView {} } }
+                                    LazyPage { selected: pageHost.currentPageIndex === 7; sourceComponent: Component { ChangelogView {} } }
+                                    LazyPage { selected: pageHost.currentPageIndex === 8; sourceComponent: Component { NoticeView {} } }
+                                    LazyPage { selected: pageHost.currentPageIndex === 9; sourceComponent: Component { AboutView {} } }
                                 }
                             }
-                            LazyPage { selected: pageHost.displayedIndex === 1; sourceComponent: Component { BrowseView {} } }
-                            LazyPage { selected: pageHost.displayedIndex === 2; sourceComponent: Component { SearchView {} } }
-                            LazyPage { selected: pageHost.displayedIndex === 3; sourceComponent: Component { SearchView {} } }
-                            LazyPage { selected: pageHost.displayedIndex === 4; sourceComponent: Component { LocalMusicView {} } }
-                            LazyPage { selected: pageHost.displayedIndex === 5; sourceComponent: Component { PlaylistView {} } }
-                            LazyPage { selected: pageHost.displayedIndex === 6; sourceComponent: Component { SettingsView {} } }
-                            LazyPage { selected: pageHost.displayedIndex === 7; sourceComponent: Component { AboutView {} } }
-                            LazyPage { selected: pageHost.displayedIndex === 8; sourceComponent: Component { NoticeView {} } }
-                            LazyPage { selected: pageHost.displayedIndex === 9; sourceComponent: Component { ChangelogView {} } }
                         }
+
+                        // 顶部柔和毛玻璃过渡层（仅 68px，绝不遮挡静止标题，滚动内容通过真实平滑 S 曲线柔化消融）
+                        Item {
+                            id: topBlurFeather
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            height: 68
+                            z: 50
+
+                            ShaderEffectSource {
+                                id: topBlurCapture
+                                width: topBlurFeather.width
+                                height: topBlurFeather.height
+                                textureSize: Qt.size(Math.max(2, Math.round(topBlurFeather.width * 0.5)), Math.max(2, Math.round(topBlurFeather.height * 0.5)))
+                                visible: false
+                                sourceItem: contentScrollLayer
+                                sourceRect: Qt.rect(0, 0, topBlurFeather.width, topBlurFeather.height)
+                                live: topBlurFeather.visible && !root.showFullLyrics
+                                smooth: true
+                            }
+
+                            MultiEffect {
+                                id: topBlurPass
+                                width: topBlurFeather.width
+                                height: topBlurFeather.height
+                                visible: false
+                                source: topBlurCapture
+                                autoPaddingEnabled: false
+                                blurEnabled: true
+                                blurMax: 48
+                                blur: 1.0
+                                saturation: bridge.darkMode ? 0.22 : 0.14
+                            }
+
+                            ShaderEffectSource {
+                                id: topBlurBaked
+                                width: topBlurFeather.width
+                                height: topBlurFeather.height
+                                textureSize: Qt.size(Math.max(2, Math.round(topBlurFeather.width * 0.5)), Math.max(2, Math.round(topBlurFeather.height * 0.5)))
+                                visible: false
+                                sourceItem: topBlurPass
+                                hideSource: true
+                                live: topBlurFeather.visible && !root.showFullLyrics
+                                smooth: true
+                            }
+
+                            ShaderEffect {
+                                anchors.fill: parent
+                                blending: true
+                                property variant source: topBlurBaked
+                                property real fadeStart: 0.34
+                                property real tintAlpha: bridge.darkMode ? 0.42 : 0.48
+                                property vector4d tintColor: bridge.darkMode
+                                    ? Qt.vector4d(0.086, 0.086, 0.094, 1.0)
+                                    : Qt.vector4d(0.961, 0.961, 0.969, 1.0)
+                                fragmentShader: Qt.resolvedUrl("TopFadeBlur.frag.qsb")
+                            }
+                        }
+                    }
+                }
+
+                // 顶栏悬浮叠放于渐进模糊层之上
+                TitleBar {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    z: 90
+                    playlistFilterText: root.playlistFilterQuery
+                    onPlaylistFilterChanged: function (query) {
+                        root.playlistFilterQuery = query
+                    }
+                    onSearchTriggered: function (query) {
+                        bridge.search(query)
                     }
                 }
             }
 
+            // 2. Cloudy 光学液态玻璃悬浮播放胶囊（Snell 边缘弯折折射 + 色散 + 通透中心）
             PlayerBar {
-                Layout.fillWidth: true
+                id: floatingPlayerBar
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.leftMargin: 218
+                anchors.rightMargin: 24
+                anchors.bottomMargin: 16
+                z: 60
+                backdropSource: mainBackdropHost
                 onRequestFullLyrics: bridge.toggle_full_lyrics()
                 onRequestDesktopLyric: bridge.toggle_desktop_lyric()
             }
@@ -291,6 +393,7 @@ ApplicationWindow {
             anchors.right: parent.right
             anchors.top: parent.top
             anchors.bottom: parent.bottom
+            backdropSource: mainBackdropHost
             visible: bridge.isQueueDrawerOpen || opacity > 0.001
             enabled: bridge.isQueueDrawerOpen
             opacity: bridge.isQueueDrawerOpen ? 1 : 0
@@ -303,6 +406,7 @@ ApplicationWindow {
         LoginModal {
             id: loginOverlay
             anchors.fill: parent
+            backdropSource: mainBackdropHost
             visible: bridge.isLoginModalOpen || opacity > 0.001
             enabled: bridge.isLoginModalOpen
             opacity: bridge.isLoginModalOpen ? 1 : 0
@@ -312,58 +416,91 @@ ApplicationWindow {
             z: 300
         }
 
-        // ---------- 加载提示（与 Toast 同款的深色胶囊，紧凑醒目）----------
-        Rectangle {
+        // ---------- 加载提示（液态玻璃胶囊 + 平滑浮入浮出）----------
+        Item {
+            id: busyPill
+            readonly property bool shown: bridge.busy && bridge.viewMode !== "search"
             anchors.top: parent.top
             anchors.horizontalCenter: parent.horizontalCenter
-            anchors.topMargin: 54
-            width: busyRow.implicitWidth + 24
-            height: 30
-            radius: 15
-            color: "#f21e293b"
-            border.color: "#26394a60"
-            // Search owns its loading presentation inside the result panel.  A
-            // global pill here overlaps both the title-bar field and its history
-            // popover, which is especially noticeable while a query is pending.
-            visible: bridge.busy && bridge.viewMode !== "search"
+            anchors.topMargin: 56
+            width: busyRow.implicitWidth + 26
+            height: 32
+            opacity: shown ? 1.0 : 0.0
+            scale: shown ? 1.0 : 0.92
+            visible: opacity > 0.01
             z: 390
+            transform: Translate {
+                y: busyPill.shown ? 0 : -8
+                Behavior on y { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+            }
+            Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+            Behavior on scale { NumberAnimation { duration: 220; easing.type: Easing.OutBack } }
+
+            GlassSurface {
+                anchors.fill: parent
+                radius: 16
+                variant: "pill"
+                active: true
+            }
             RowLayout {
                 id: busyRow
                 anchors.centerIn: parent
                 spacing: 8
                 BusyIndicator {
-                    running: bridge.busy
+                    running: busyPill.visible
                     width: 15
                     height: 15
                     padding: 0
-                    palette.text: "white"
+                    palette.text: bridge.darkMode ? "white" : "#161618"
                 }
-                Text { text: "加载中…"; color: "#ffffff"; font.pixelSize: 12; font.bold: true }
+                Text { text: "加载中…"; color: bridge.darkMode ? "#ffffff" : "#161618"; font.pixelSize: 12; font.weight: Font.DemiBold }
             }
         }
 
-        Rectangle {
+        // ---------- 弹性浮出提示胶囊 Toast ----------
+        Item {
             id: toastBox
+            readonly property bool shown: toastTimer.running && bridge.toastMessage.length > 0
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 100
             height: 36
-            width: toastText.implicitWidth + 32
-            radius: 18
-            // QML uses #AARRGGBB (not CSS #RRGGBBAA). Keep the toast nearly
-            // opaque so content behind it cannot wash out the message.
-            color: "#f21e293b"
-            border.color: "#26394a60"
-            visible: toastTimer.running
+            width: toastRow.implicitWidth + 32
+            opacity: shown ? 1.0 : 0.0
+            scale: shown ? 1.0 : 0.90
+            visible: opacity > 0.01
             z: 400
+            transform: Translate {
+                y: toastBox.shown ? 0 : 12
+                Behavior on y { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
+            }
+            Behavior on opacity { NumberAnimation { duration: 190; easing.type: Easing.OutCubic } }
+            Behavior on scale { NumberAnimation { duration: 250; easing.type: Easing.OutBack } }
 
-            Text {
-                id: toastText
+            GlassSurface {
+                anchors.fill: parent
+                radius: 18
+                variant: "pill"
+                active: true
+            }
+
+            Row {
+                id: toastRow
                 anchors.centerIn: parent
-                text: bridge.toastMessage
-                color: "#ffffff"
-                font.pixelSize: 13
-                font.bold: true
+                spacing: 8
+                Rectangle {
+                    width: 6; height: 6; radius: 3
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: "#fa2d48"
+                }
+                Text {
+                    id: toastText
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: bridge.toastMessage
+                    color: bridge.darkMode ? "#ffffff" : "#161618"
+                    font.pixelSize: 12
+                    font.weight: Font.DemiBold
+                }
             }
 
             Timer {

@@ -13,6 +13,7 @@
 #include <QTimer>
 #include <QUrl>
 
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -57,6 +58,17 @@ public:
     void setChannelBalance(float balance);
     float channelBalance() const;
 
+    // 10 段图形均衡器 (31, 62, 125, 250, 500, 1k, 2k, 4k, 8k, 16k Hz, 单位 dB: -12..+12)
+    static constexpr int kEqBandCount = 10;
+    void setEqEnabled(bool enabled);
+    bool eqEnabled() const;
+    void setEqBands(const std::array<float, kEqBandCount> &gainsDb);
+    std::array<float, kEqBandCount> eqBands() const;
+
+    // 淡入淡出时长 (0 = 关闭, 1000..8000 ms)
+    void setCrossfadeMs(int milliseconds);
+    int crossfadeMs() const;
+
     bool isUsingDspBackend() const { return !m_usingFallback.load(); }
 
 signals:
@@ -95,8 +107,26 @@ private:
         inline float process(float input);
     };
 
+    struct BiquadBand {
+        float b0 = 1.0f, b1 = 0.0f, b2 = 0.0f;
+        float a1 = 0.0f, a2 = 0.0f;
+        float z1L = 0.0f, z2L = 0.0f;
+        float z1R = 0.0f, z2R = 0.0f;
+        bool active = false;
+
+        void configurePeaking(float sampleRate, float freqHz, float q, float gainDb);
+        void reset();
+        inline void processStereo(float &l, float &r);
+    };
+
     struct DspState {
         int sampleRate = 44100;
+        // 10-band graphic EQ
+        BiquadBand eq[kEqBandCount];
+        uint32_t eqAppliedVersion = 0;
+        // Smooth fade-in / crossfade envelope
+        float fadeGain = 1.0f;
+        float fadeStepPerSample = 0.0f;
         // Bass-safe crossover state
         float lpAlpha = 0.02f;
         float lowL = 0.0f;
@@ -169,6 +199,11 @@ private:
     std::atomic<bool> m_muted{false};
     std::atomic<int> m_effectMode{static_cast<int>(EffectMode::Stereo)};
     std::atomic<float> m_channelBalance{0.0f};
+    std::atomic<bool> m_eqEnabled{false};
+    std::array<std::atomic<float>, kEqBandCount> m_eqGainsDb;
+    std::atomic<uint32_t> m_eqVersion{1};
+    std::atomic<int> m_crossfadeMs{0};
+    std::atomic<int> m_pendingFadeInMs{0};
     QMediaPlayer::PlaybackState m_state = QMediaPlayer::StoppedState;
 
     // PCM stereo float ring buffer (interleaved L, R)

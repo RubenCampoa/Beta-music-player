@@ -4,9 +4,11 @@ import QtQuick.Layouts
 
 ScrollView {
     id: root
+    readonly property var tc: bridge.themeColors
+    readonly property color glassDivider: bridge.darkMode ? "#0dffffff" : "#0b000000"
     background: null
     padding: 0
-    clip: true; contentWidth: availableWidth; contentHeight: changelogColumn.y + changelogColumn.implicitHeight + 48; bottomPadding: 0
+    clip: true; contentWidth: availableWidth; contentHeight: changelogColumn.y + changelogColumn.implicitHeight + 116; bottomPadding: 0
     onVisibleChanged: if (visible) contentY = 0
     ScrollBar.vertical: AppScrollBar {}
     SmoothWheel { flickable: root.contentItem }
@@ -14,23 +16,40 @@ ScrollView {
         id: changelogColumn
         anchors.horizontalCenter: parent.horizontalCenter
         width: Math.min(root.availableWidth - 56, 1100)
-        y: 28
+        y: 72
         spacing: 24
         RowLayout {
             Layout.fillWidth: true; Layout.preferredHeight: 72; spacing: 12
             AppIcon { name: "history"; color: "#ff2d55"; width: 32; height: 32 }
-            ColumnLayout { spacing: 3; Text { text: "更新日志"; color: "#18202d"; font.pixelSize: 30; font.weight: Font.ExtraBold } Text { text: "查看 Beta Music Player 版本演进与新功能记录"; color: "#929aa7"; font.pixelSize: 13 } }
+            ColumnLayout { spacing: 3; Text { text: "更新日志"; color: root.tc.textPrimary; font.pixelSize: 30; font.weight: Font.ExtraBold } Text { text: "查看 Beta Music Player 版本演进与新功能记录"; color: root.tc.textMuted; font.pixelSize: 13 } }
             Item { Layout.fillWidth: true }
             Rectangle {
                 Layout.preferredWidth: Math.max(140, versionPillRow.implicitWidth + 24); height: 28; radius: 14; color: "#15ff2d55"; border.color: "#40ff2d55"
                 RowLayout { id: versionPillRow; anchors.centerIn: parent; spacing: 6; AppIcon { name: "disc"; color: "#ff2d55"; width: 13; height: 13 } Text { text: "当前版本 v" + appVersion; color: "#ff2d55"; font.pixelSize: 10; font.bold: true } }
             }
         }
-        Rectangle { Layout.fillWidth: true; height: 1; color: "#141f2937"; Layout.topMargin: -34 }
+        Rectangle { Layout.fillWidth: true; height: 1; color: root.tc.divider; Layout.topMargin: -34 }
 
         VersionCard {
             Layout.topMargin: -15
-            latest: true; version: "v1.1.1"; date: "2026-12-18"
+            latest: true; version: "v2.0.0"; date: "2026-12-25"
+            summary: "全界面视觉重构与深度页面换新：毛玻璃悬浮播控、封面静态氛围底图、深浅双主题与六大核心功能全面上线"
+            items: [
+                "【全面页面换新·毛玻璃悬浮播控与顶部渐进模糊】底部播放栏重构为 56px 过采样高斯毛玻璃悬浮胶囊，搭配 Apple Music 风格无边框实心播控按钮；移除标题栏冗余 Logo，页面滚动至顶部通过 68px GPU 渐进模糊自然隐入，视觉通透轻盈。",
+                "【封面取色静态氛围背景与深浅双主题】播放音乐时应用背景自动从专辑封面提取柔和模糊静态底图并 850ms 平滑交叉渐变，未播放时回归纯净中性底色；全新上线中性碳灰深色模式与跟随系统明暗，同步适配 Windows 标题栏与全站薄建筑玻璃卡片。",
+                "【全局视觉统一与零锯齿抗锯齿】网易云与 QQ 音乐主按钮统一为 #fa2d48 品牌红，收藏心形统一为圆润 SVG 图标；头像与封面全面接入亚像素解析 SDF 裁剪着色器，彻底消除圆角边缘锯齿。",
+                "【侧边栏、偏好设置与安装向导全面焕新】精简侧边栏导航层级；偏好设置改用清爽单层布局与横向滑块标签页（播放/音效/外观/歌词/账号/通用）方向切页动效、原生实心白钮开关；安装引导界面同步统一为主程序深浅双主题风格。",
+                "【搜索页、歌单页升级与纯净桌面歌词】搜索页重构为整页平滑滚动，新增单曲/歌手/专辑/歌单分类页签并支持直达歌手与专辑完整曲目页（突破 50 首上限，有多少首完整加载多少首）；搜索与歌单页右下角均提供一键置顶悬浮球，进入歌单时顶部搜索自动变为歌单内实时检索；桌面歌词取消厚重底框，仅保留纯粹悬浮歌词与悬停迷你控制条。",
+                "【细腻微交互与 60fps 切页优化】新增三柱动态音频指示条、侧边栏丝滑滑行选中胶囊、进度条悬停时间浮标、macOS 极细自动隐藏滚动条与弹性 Toast；半分辨率离屏毛玻璃 FBO 叠加隐藏页快照隔离，快速连切主页/浏览/搜索零卡顿零闪烁。",
+                "【10 段均衡器与切歌淡入淡出】独立音频线程新增 10 段峰值 Biquad 均衡器（8 套预设 + 0.5dB 精调，推子顺滑不抽动）与 0~8000ms 等功率淡入淡出（Crossfade）。",
+                "【跨平台灰歌自动补全】遇到无版权灰歌或 30 秒试听受限曲目时，自动在网易云与 QQ 音乐之间智能匹配音源并无缝补全播放。",
+                "【最近播放历史与听歌统计】自动记录最近 200 首听歌历史，全新听歌统计页面展示累计时长、Top 10 单曲、Top 6 歌手与近 7 日听歌趋势图。",
+                "【通透毛玻璃歌词分享卡片】全屏歌词支持勾选多句歌词，在通透毛玻璃双栏弹窗内实时预览并一键导出「通透毛玻璃 / 封面画报 / 极简暗调」三套 1080p 高清卡片，预览与导出 1:1 一致；同步完成无用代码清扫与播放控制统一去重。"
+            ]
+        }
+
+        VersionCard {
+            latest: false; version: "v1.1.1"; date: "2026-12-18"
             summary: "液态玻璃海浪歌词、双平台云端收藏、独立动画安装向导与冷启动播放稳定性修复"
             items: [
                 "【液态玻璃海浪歌词与果冻回弹】重构全屏歌词动画引擎，引入 VSync 锁帧二阶欠阻尼弹簧物理（逐行波浪错峰、保留连切惯性与柔和果冻回弹，激活行锚定视口 42%）；新增单 Pass GPU 着色器实现从左往右柔边海浪覆盖与磨砂玻璃景深质感，消除切行掉帧，并修复前奏三点偶发与首行歌词重叠及 QRC/YRC 首行标题过滤。",
@@ -177,7 +196,7 @@ ScrollView {
         }
     }
 
-    component VersionCard: Rectangle {
+    component VersionCard: Item {
         id: card
         property bool latest: false
         property string version: ""
@@ -186,26 +205,26 @@ ScrollView {
         property string summary: ""
         property var items: []
         Layout.fillWidth: true
-        Layout.preferredHeight: cardContent.implicitHeight + 48
-        radius: 17
-        color: "#c8ffffff"
-        border.color: latest ? "#4dff2d55" : "#141f2937"
-        transform: Translate { y: cardMouse.containsMouse ? -3 : 0; Behavior on y { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } } }
-        scale: cardMouse.pressed ? 0.997 : 1
-        Behavior on scale { NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
+        Layout.preferredHeight: cardContent.implicitHeight + 44
+
+        GlassSurface {
+            anchors.fill: parent
+            radius: 15
+            variant: "card"
+        }
 
         ColumnLayout {
             id: cardContent
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
-            anchors.margins: 24
+            anchors.margins: 22
             spacing: 10
 
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 10
-                Text { text: card.version; color: "#253044"; font.pixelSize: 22; font.bold: true }
+                Text { text: card.version; color: root.tc.textTitle; font.pixelSize: 22; font.bold: true }
                 Rectangle { visible: card.latest; width: 58; height: 22; radius: 11; color: "#ff2d55"; Text { anchors.centerIn: parent; text: "最新版本"; color: "white"; font.pixelSize: 9; font.bold: true } }
                 Item { Layout.fillWidth: true }
                 Text { text: card.date; color: "#929aa7"; font.pixelSize: 10; font.family: "Consolas" }
@@ -216,8 +235,8 @@ ScrollView {
                 Layout.fillWidth: true
                 Layout.preferredHeight: warnRow.implicitHeight + 20
                 radius: 10
-                color: "#fffbeb"
-                border.color: "#fde68a"
+                color: bridge.darkMode ? "#22f59e0b" : "#fffbeb"
+                border.color: bridge.darkMode ? "#44f59e0b" : "#fde68a"
                 border.width: 1
 
                 RowLayout {
@@ -225,17 +244,18 @@ ScrollView {
                     anchors.fill: parent
                     anchors.margins: 12
                     spacing: 10
-                    Text {
-                        text: "⚠"
+                    AppIcon {
+                        name: "info"
                         color: "#d97706"
-                        font.pixelSize: 14
-                        font.bold: true
+                        width: 14
+                        height: 14
                         Layout.alignment: Qt.AlignTop
+                        Layout.topMargin: 2
                     }
                     Text {
                         Layout.fillWidth: true
                         text: card.warningNotice
-                        color: "#92400e"
+                        color: bridge.darkMode ? "#fcd34d" : "#92400e"
                         font.pixelSize: 11
                         font.bold: true
                         wrapMode: Text.WordWrap
@@ -244,18 +264,17 @@ ScrollView {
                 }
             }
 
-            Text { Layout.fillWidth: true; text: card.summary; color: "#687385"; font.pixelSize: 11; font.bold: true; wrapMode: Text.WordWrap }
-            Rectangle { Layout.fillWidth: true; height: 1; color: "#101f2937" }
+            Text { Layout.fillWidth: true; text: card.summary; color: root.tc.textBody; font.pixelSize: 12; font.weight: Font.DemiBold; wrapMode: Text.WordWrap }
+            Rectangle { Layout.fillWidth: true; height: 1; color: root.glassDivider }
             Repeater {
                 model: card.items
                 delegate: RowLayout {
                     Layout.fillWidth: true
                     spacing: 8
-                    Text { text: "•"; color: card.latest ? "#ff2d55" : "#929aa7"; font.pixelSize: 13; Layout.alignment: Qt.AlignTop; Layout.topMargin: 1 }
-                    Text { Layout.fillWidth: true; text: modelData; color: "#687385"; font.pixelSize: 11; wrapMode: Text.WordWrap; lineHeight: 1.45 }
+                    Text { text: "•"; color: card.latest ? "#ff2d55" : root.tc.textMuted; font.pixelSize: 13; Layout.alignment: Qt.AlignTop; Layout.topMargin: 1 }
+                    Text { Layout.fillWidth: true; text: modelData; color: root.tc.textSecondary; font.pixelSize: 11; wrapMode: Text.WordWrap; lineHeight: 1.48 }
                 }
             }
         }
-        MouseArea { id: cardMouse; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
     }
 }

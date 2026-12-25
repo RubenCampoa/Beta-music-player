@@ -4,6 +4,7 @@ import QtQuick.Effects
 
 Item {
     id: root
+    property Item backdropSource: null
     property bool showCredentialInput: false
     property bool forceShowQr: false
 
@@ -12,7 +13,7 @@ Item {
     readonly property bool isLoggedIn: !!(currentAccount && currentAccount.nickname)
 
     function accent(platform) {
-        return platform === "qq" ? "#10b981" : "#f43f5e"
+        return "#fa2d48"
     }
     function platformName(platform) {
         return platform === "qq" ? "QQ 音乐" : "网易云音乐"
@@ -29,57 +30,29 @@ Item {
         }
     }
 
-    // 1. 半透明柔和暗色背景遮罩与微弱环境彩光
+    // 1. 柔和中性遮罩（无夸张霓虹光球）
     Rectangle {
         anchors.fill: parent
-        color: "#4d0a1410"
-
-        Rectangle {
-            anchors.centerIn: parent
-            width: 440
-            height: 520
-            radius: 220
-            color: root.accent(bridge.loginPlatform)
-            opacity: 0.16
-            layer.enabled: true
-            layer.effect: MultiEffect {
-                blurEnabled: true
-                blurMax: 64
-                blur: 1.0
-            }
-        }
-
+        color: "#66000000"
         MouseArea { anchors.fill: parent; onClicked: bridge.toggle_login_modal() }
     }
 
-    // 2. 悬浮毛玻璃晶体弹窗卡片 (Glassmorphism Modal Card)
-    Rectangle {
+    // 2. Cloudy 光学液态玻璃弹窗卡片
+    Item {
         id: card
         anchors.centerIn: parent
         width: 380
         height: 490
-        radius: 30
-        color: "#5c2a3832"
-        border.width: 1.2
-        border.color: "#35ffffff"
-        layer.enabled: true
-        layer.smooth: true
-        layer.effect: MultiEffect {
-            shadowEnabled: true
-            shadowColor: "#80000000"
-            shadowBlur: 0.85
-            shadowVerticalOffset: 18
-            blurMax: 48
-        }
 
-        // 内高光细线边框
-        Rectangle {
+        LiquidGlass {
             anchors.fill: parent
-            anchors.margins: 1
-            radius: card.radius - 1
-            color: "transparent"
-            border.width: 1
-            border.color: "#18ffffff"
+            backdropSource: root.backdropSource
+            targetX: card.x
+            targetY: card.y
+            radius: 26
+            dark: true
+            surface: true
+            shadowEnabled: true
         }
 
         MouseArea { anchors.fill: parent }
@@ -243,18 +216,15 @@ Item {
                             anchors.centerIn: parent
                             spacing: 8
 
-                            Rectangle {
+                            Item {
                                 anchors.horizontalCenter: parent.horizontalCenter
-                                width: 60; height: 60; radius: 30
-                                color: "#202837"
-                                border.width: 2
-                                border.color: root.accent(bridge.loginPlatform)
-                                antialiasing: true
+                                width: 60; height: 60
                                 RoundedImage {
                                     anchors.fill: parent
                                     source: root.currentAccount.avatarUrl || ""
                                     radius: 30
-                                    preferredSourceSize: 128
+                                    preferredSourceSize: 160
+                                    fallbackColor: "#26262a"
                                 }
                             }
 
@@ -563,24 +533,28 @@ Item {
         }
     }
 
-    component GlassAction: Rectangle {
+    component GlassAction: Item {
         id: action
         property string label: ""
         property string iconName: ""
         property bool filled: false
-        property color actionColor: "#28ffffff"
+        property color actionColor: "#fa2d48"
         property int preferredWidth: 80
         signal clicked()
         width: preferredWidth
         height: 36
-        radius: 18
-        color: filled ? (actionMouse.containsMouse ? Qt.lighter(actionColor, 1.1) : actionColor)
-                      : (actionMouse.containsMouse ? "#40ffffff" : "#28ffffff")
-        border.width: 1
-        border.color: filled ? "#40ffffff" : "#30ffffff"
         scale: actionMouse.pressed ? 0.96 : 1
-        Behavior on color { ColorAnimation { duration: 150 } }
-        Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+        Behavior on scale { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
+
+        GlassSurface {
+            anchors.fill: parent
+            radius: 18
+            dark: true
+            variant: action.filled ? "accent" : "button"
+            accentColor: action.actionColor
+            hovered: actionMouse.containsMouse
+            pressed: actionMouse.pressed
+        }
         Row {
             anchors.centerIn: parent
             spacing: 5

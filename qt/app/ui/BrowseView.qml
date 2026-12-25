@@ -9,48 +9,106 @@ ScrollView {
     padding: 0
     clip: true
     contentWidth: availableWidth
-    contentHeight: browseColumn.y + browseColumn.implicitHeight + 36
+    contentHeight: browseColumn.y + browseColumn.implicitHeight + 112
     bottomPadding: 0
     ScrollBar.vertical: AppScrollBar {}
     SmoothWheel { flickable: root.contentItem }
 
     readonly property var songs: bridge.songsModel
     readonly property var homePlaylists: bridge.homePlaylistsModel
+    readonly property var tc: bridge.themeColors
     property string activeCategory: "all"
-    property int songsRevision: 0
+    property var cachedBrowseSongs: []
+    property string cachedBrowseSignature: ""
+    property bool browseLoadedOnce: false
     property int playlistsRevision: 0
+
+    function syncBrowseSnapshot() {
+        if (bridge.viewMode !== "browse" || !root.songs) return
+        var n = Math.min(root.songs.count, 12)
+        if (n <= 0) return
+        var sigParts = [bridge.platform, root.activeCategory, String(n)]
+        var list = []
+        for (var i = 0; i < n; ++i) {
+            var s = root.songs.get(i)
+            if (!s) continue
+            list.push({
+                id: s.id || "",
+                name: s.name || "",
+                artist: s.artist || "",
+                album: s.album || "",
+                cover: s.cover || "",
+                source: s.source || bridge.platform,
+                duration: s.duration || 0,
+                vip: !!s.vip,
+                isLiked: !!s.isLiked
+            })
+            sigParts.push(String(s.id || ""))
+        }
+        var sig = sigParts.join("|")
+        if (sig === root.cachedBrowseSignature && root.cachedBrowseSongs.length === list.length)
+            return
+        root.cachedBrowseSignature = sig
+        root.cachedBrowseSongs = list
+        root.browseLoadedOnce = true
+    }
 
     Connections {
         target: root.songs
-        function onModelReset() { root.songsRevision += 1 }
-        function onDataChanged() { root.songsRevision += 1 }
-        function onRowsInserted() { root.songsRevision += 1 }
-        function onRowsRemoved() { root.songsRevision += 1 }
+        function onModelReset() { root.syncBrowseSnapshot() }
+        function onRowsInserted() { root.syncBrowseSnapshot() }
     }
 
     Connections {
         target: root.homePlaylists
         function onModelReset() { root.playlistsRevision += 1 }
-        function onDataChanged() { root.playlistsRevision += 1 }
-        function onRowsInserted() { root.playlistsRevision += 1 }
-        function onRowsRemoved() { root.playlistsRevision += 1 }
     }
 
-    Connections {
-        target: bridge
-        function onSongsChanged() { root.songsRevision += 1 }
-        function onPlatformChanged() {
-            if (root.visible) {
-                root.activeCategory = "all"
-                bridge.load_browse("all")
+    Timer {
+        id: browseResyncTimer
+        interval: 260
+        repeat: false
+        onTriggered: {
+            if (bridge.viewMode !== "browse") return
+            var firstCached = root.cachedBrowseSongs.length > 0 ? root.cachedBrowseSongs[0].id : ""
+            var firstLive = (root.songs && root.songs.count > 0 && root.songs.get(0)) ? root.songs.get(0).id : ""
+            if (!root.browseLoadedOnce || (firstCached !== "" && firstLive !== firstCached)) {
+                var q = "all"
+                for (var i = 0; i < root.categories.length; ++i) {
+                    if (root.categories[i].key === root.activeCategory) { q = root.categories[i].query; break }
+                }
+                bridge.load_browse(q)
             }
         }
     }
 
+    Connections {
+        target: bridge
+        function onViewModeChanged(mode) {
+            if (mode === "browse") {
+                browseResyncTimer.restart()
+            } else {
+                browseResyncTimer.stop()
+            }
+        }
+        function onPlatformChanged() {
+            root.browseLoadedOnce = false
+            root.cachedBrowseSignature = ""
+            root.activeCategory = "all"
+            if (bridge.viewMode === "browse")
+                browseResyncTimer.restart()
+        }
+    }
+
     function songAt(idx) {
-        var rev = root.songsRevision
-        if (!root.songs || idx < 0 || idx >= root.songs.count) return ({})
-        return root.songs.get(idx) || ({})
+        if (idx < 0 || idx >= root.cachedBrowseSongs.length) return ({})
+        return root.cachedBrowseSongs[idx] || ({})
+    }
+
+    Component.onCompleted: {
+        if (bridge.viewMode === "browse") {
+            bridge.load_browse("all")
+        }
     }
 
     function playlistAt(idx) {
@@ -79,7 +137,7 @@ ScrollView {
     }
 
     function accentColor() {
-        return bridge.platform === "qq" ? "#10b981" : "#fa233b"
+        return "#fa2d48"
     }
 
     function activeCategoryLabel() {
@@ -104,9 +162,9 @@ ScrollView {
 
     ColumnLayout {
         id: browseColumn
-        width: root.availableWidth - 20
+        width: Math.max(0, root.availableWidth - 20)
         x: 10
-        y: 30
+        y: 74
         spacing: 22
 
         // ---------- 1. 顶部编辑风标题栏（对齐「现在就听」） ----------
@@ -118,22 +176,14 @@ ScrollView {
                 Layout.fillWidth: true
                 spacing: 4
 
-                Text {
-                    text: "BROWSE · 曲风与歌单"
-                    color: "#7c8798"
-                    font.pixelSize: 10
-                    font.bold: true
-                    font.letterSpacing: 1.3
-                }
-
                 RowLayout {
                     spacing: 12
 
                     Text {
                         text: "浏览"
-                        color: "#0f172a"
-                        font.pixelSize: 34
-                        font.weight: Font.ExtraBold
+                        color: root.tc.textPrimary
+                        font.pixelSize: 30
+                        font.weight: Font.Bold
                     }
 
                     Rectangle {
@@ -141,8 +191,12 @@ ScrollView {
                         Layout.preferredWidth: platformTagText.implicitWidth + 20
                         Layout.alignment: Qt.AlignVCenter
                         radius: 11
-                        color: bridge.platform === "qq" ? "#ecfdf5" : "#fff1f2"
-                        border.color: bridge.platform === "qq" ? "#a7f3d0" : "#fecdd3"
+                        color: bridge.darkMode
+                            ? (bridge.platform === "qq" ? "#1810b981" : "#18ff2d55")
+                            : (bridge.platform === "qq" ? "#ecfdf5" : "#fff1f2")
+                        border.color: bridge.darkMode
+                            ? (bridge.platform === "qq" ? "#3810b981" : "#38ff2d55")
+                            : (bridge.platform === "qq" ? "#a7f3d0" : "#fecdd3")
                         border.width: 1
 
                         Row {
@@ -152,11 +206,11 @@ ScrollView {
                             Rectangle {
                                 width: 6; height: 6; radius: 3
                                 anchors.verticalCenter: parent.verticalCenter
-                                color: root.accentColor()
+                                color: bridge.platform === "qq" ? "#10b981" : "#fa2d48"
                             }
                             Text {
                                 text: root.platformName()
-                                color: bridge.platform === "qq" ? "#047857" : "#be123c"
+                                color: bridge.platform === "qq" ? "#10b981" : "#ff2d55"
                                 font.pixelSize: 11
                                 font.bold: true
                             }
@@ -165,21 +219,25 @@ ScrollView {
                 }
             }
 
-            // 右侧主操作：直接播放当前分类单曲
-            Rectangle {
-                visible: root.songs.count > 0
+            // 右侧主操作：液态玻璃播放按钮
+            Item {
+                visible: root.cachedBrowseSongs.length > 0
                 Layout.fillWidth: false
                 Layout.alignment: Qt.AlignRight | Qt.AlignBottom
                 Layout.bottomMargin: 4
-                implicitWidth: playAllRow.implicitWidth + 28
-                implicitHeight: 34
-                radius: 17
-                color: playAllHover.pressed
-                       ? Qt.darker(root.accentColor(), 1.12)
-                       : (playAllHover.containsMouse ? Qt.lighter(root.accentColor(), 1.06) : root.accentColor())
+                implicitWidth: playAllRow.implicitWidth + 30
+                implicitHeight: 36
                 scale: playAllHover.pressed ? 0.96 : 1.0
-                Behavior on color { ColorAnimation { duration: 150 } }
-                Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+                Behavior on scale { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
+
+                GlassSurface {
+                    anchors.fill: parent
+                    radius: 18
+                    variant: "accent"
+                    accentColor: root.accentColor()
+                    hovered: playAllHover.containsMouse
+                    pressed: playAllHover.pressed
+                }
 
                 RowLayout {
                     id: playAllRow
@@ -190,7 +248,7 @@ ScrollView {
                         text: root.activeCategory === "all" ? "播放热门精选" : ("播放" + root.activeCategoryLabel())
                         color: "#ffffff"
                         font.pixelSize: 12
-                        font.bold: true
+                        font.weight: Font.DemiBold
                     }
                 }
 
@@ -208,7 +266,7 @@ ScrollView {
             Layout.fillWidth: true
             Layout.preferredHeight: 1
             Layout.topMargin: -8
-            color: "#141f2937"
+            color: root.tc.divider
         }
 
         // ---------- 2. 分类胶囊筛选栏 ----------
@@ -237,7 +295,7 @@ ScrollView {
                 spacing: 8
                 Text {
                     text: "精选歌单"
-                    color: "#18202d"
+                    color: root.tc.textPrimary
                     font.pixelSize: 20
                     font.weight: Font.Bold
                 }
@@ -280,13 +338,13 @@ ScrollView {
                 spacing: 8
                 Text {
                     text: root.activeCategory === "all" ? "热门单曲" : (root.activeCategoryLabel() + "精选")
-                    color: "#18202d"
+                    color: root.tc.textPrimary
                     font.pixelSize: 20
                     font.weight: Font.Bold
                 }
                 Text {
-                    visible: root.songs.count > 0
-                    text: Math.min(root.songs.count, 12) + " 首"
+                    visible: root.cachedBrowseSongs.length > 0
+                    text: root.cachedBrowseSongs.length + " 首"
                     color: "#929aa7"
                     font.pixelSize: 12
                     Layout.alignment: Qt.AlignBottom
@@ -306,7 +364,7 @@ ScrollView {
                 columnSpacing: 14
                 rowSpacing: 8
                 Repeater {
-                    model: Math.min(root.songs.count, 12)
+                    model: root.cachedBrowseSongs.length
                     delegate: SongCard {
                         required property int index
                         Layout.fillWidth: true
@@ -319,31 +377,31 @@ ScrollView {
         }
     }
 
-    component CategoryChip: Rectangle {
+    component CategoryChip: Item {
         id: chip
         property var itemData: ({ key: "all", label: "全部", query: "all" })
         readonly property bool selected: root.activeCategory === itemData.key
         implicitWidth: textItem.implicitWidth + 28
         implicitHeight: 32
-        radius: 16
-        color: selected
-               ? root.accentColor()
-               : (chipMouse.containsMouse ? "#141f2937" : "#0a1f2937")
-        border.color: selected ? root.accentColor() : "#141f2937"
-        border.width: 1
         scale: chipMouse.pressed ? 0.96 : 1.0
+        Behavior on scale { NumberAnimation { duration: 100; easing.type: Easing.OutCubic } }
 
-        Behavior on color { ColorAnimation { duration: 160 } }
-        Behavior on border.color { ColorAnimation { duration: 160 } }
-        Behavior on scale { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
+        GlassSurface {
+            anchors.fill: parent
+            radius: 16
+            variant: chip.selected ? "accent" : "button"
+            accentColor: root.accentColor()
+            hovered: chipMouse.containsMouse
+            pressed: chipMouse.pressed
+        }
 
         Text {
             id: textItem
             anchors.centerIn: parent
             text: chip.itemData.label
-            color: chip.selected ? "#ffffff" : "#4b5563"
+            color: chip.selected ? "#ffffff" : root.tc.textBody
             font.pixelSize: 12
-            font.weight: chip.selected ? Font.DemiBold : Font.Medium
+            font.weight: Font.Medium
         }
 
         MouseArea {
@@ -437,7 +495,7 @@ ScrollView {
 
                 Text {
                     text: chart.title
-                    color: "#1e293b"
+                    color: root.tc.textTitle
                     font.pixelSize: 12
                     font.weight: Font.DemiBold
                     elide: Text.ElideRight
@@ -463,19 +521,21 @@ ScrollView {
         }
     }
 
-    component SongCard: Rectangle {
+    component SongCard: Item {
         id: card
         property var song: ({})
         property int number: 0
         signal clicked()
 
         Layout.preferredHeight: 62
-        radius: 12
-        color: mouse.containsMouse ? "#ebffffff" : "#9cffffff"
-        border.color: mouse.containsMouse ? "#1a1f2937" : "#0f1f2937"
-        border.width: 1
-        Behavior on color { ColorAnimation { duration: 150 } }
-        Behavior on border.color { ColorAnimation { duration: 150 } }
+
+        GlassSurface {
+            anchors.fill: parent
+            radius: 13
+            variant: "card"
+            hovered: mouse.containsMouse
+            pressed: mouse.pressed
+        }
 
         MouseArea {
             id: mouse
@@ -538,7 +598,7 @@ ScrollView {
                 spacing: 3
                 Text {
                     text: card.song.name || "未知歌曲"
-                    color: "#1e293b"
+                    color: root.tc.textTitle
                     font.pixelSize: 12
                     font.weight: Font.DemiBold
                     elide: Text.ElideRight
@@ -546,7 +606,7 @@ ScrollView {
                 }
                 Text {
                     text: card.song.artist || ""
-                    color: "#7c8798"
+                    color: root.tc.textSecondary
                     font.pixelSize: 11
                     elide: Text.ElideRight
                     Layout.fillWidth: true
@@ -583,14 +643,17 @@ ScrollView {
                 Layout.preferredWidth: 28
                 Layout.preferredHeight: 28
                 readonly property bool liked: card.song.isLiked === true
-                Text {
+                AppIcon {
                     anchors.centerIn: parent
-                    text: parent.liked ? "♥" : "♡"
-                    color: parent.liked ? "#e11d48" : (browseLikeMouse.containsMouse ? "#e11d48" : "#9aa3b2")
+                    name: "heart"
+                    width: 15
+                    height: 15
+                    strokeWidth: 1.9
+                    color: parent.liked ? "#fa2d48" : (browseLikeMouse.containsMouse ? "#fa2d48" : "#9aa3b2")
+                    fillColor: parent.liked ? "#fa2d48" : "none"
                     opacity: parent.liked || mouse.containsMouse || browseLikeMouse.containsMouse ? 1.0 : 0.0
-                    font.pixelSize: 15
-                    scale: browseLikeMouse.pressed ? 0.85 : (browseLikeMouse.containsMouse ? 1.15 : 1.0)
-                    Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutBack } }
+                    scale: browseLikeMouse.pressed ? 0.85 : (browseLikeMouse.containsMouse ? 1.12 : 1.0)
+                    Behavior on scale { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
                     Behavior on opacity { NumberAnimation { duration: 140 } }
                 }
                 MouseArea {

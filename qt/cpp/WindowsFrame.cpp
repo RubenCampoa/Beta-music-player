@@ -83,6 +83,21 @@ void WindowsFrame::applyFrameStyle()
 #endif
 }
 
+void WindowsFrame::setDarkMode(bool dark)
+{
+#ifdef Q_OS_WIN
+    if (!m_hwnd) return;
+    const HWND hwnd = reinterpret_cast<HWND>(m_hwnd);
+    const BOOL value = dark ? TRUE : FALSE;
+    // 20 = DWMWA_USE_IMMERSIVE_DARK_MODE (Windows 10 20H1+ / Windows 11)
+    if (FAILED(DwmSetWindowAttribute(hwnd, 20, &value, sizeof(value)))) {
+        DwmSetWindowAttribute(hwnd, 19, &value, sizeof(value));
+    }
+#else
+    Q_UNUSED(dark);
+#endif
+}
+
 bool WindowsFrame::nativeEventFilter(const QByteArray &eventType, void *message, qintptr *result)
 {
 #ifdef Q_OS_WIN

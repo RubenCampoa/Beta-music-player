@@ -5,6 +5,7 @@ import QtQuick.Effects
 
 Item {
     id: root
+    property Item backdropSource: null
     property var song: bridge.currentSong
     readonly property var lyricLines: bridge.lyricsModel
     property var preferences: bridge.settings
@@ -12,6 +13,63 @@ Item {
     readonly property real modeProgress: pureMode ? 1 : 0
     property bool fullscreenToolbarVisible: false
     readonly property bool showToolbar: !bridge.windowFullscreen || fullscreenToolbarVisible || topZoneHover.hovered
+    property bool shareModalOpen: false
+    property string shareCardStyle: "frosted"
+    property var selectedShareIndices: ({})
+    property int selectedShareCount: 0
+
+    function openShareModal() {
+        var sel = {}
+        var total = root.lyricLines ? root.lyricLines.count : 0
+        if (total > 0) {
+            var cur = Math.max(0, Math.min(total - 1, bridge.activeIndex >= 0 ? bridge.activeIndex : 0))
+            var start = Math.max(0, cur - 1)
+            var end = Math.min(total - 1, start + 3)
+            for (var i = start; i <= end; ++i) sel[i] = true
+        }
+        selectedShareIndices = sel
+        selectedShareCount = Object.keys(sel).length
+        shareModalOpen = true
+        Qt.callLater(function() {
+            if (shareLyricList && total > 0) {
+                var focusIdx = Math.max(0, Math.min(total - 1, bridge.activeIndex >= 0 ? bridge.activeIndex : 0))
+                shareLyricList.positionViewAtIndex(focusIdx, ListView.Center)
+            }
+        })
+    }
+
+    function clearShareSelection() {
+        selectedShareIndices = ({})
+        selectedShareCount = 0
+    }
+
+    function toggleShareLine(idx) {
+        var next = Object.assign({}, selectedShareIndices)
+        if (next[idx]) {
+            delete next[idx]
+        } else {
+            if (Object.keys(next).length >= 8) {
+                bridge.show_toast("单张歌词卡片最多选择 8 句歌词")
+                return
+            }
+            next[idx] = true
+        }
+        selectedShareIndices = next
+        selectedShareCount = Object.keys(next).length
+    }
+
+    function collectSelectedShareLines() {
+        var out = []
+        var total = root.lyricLines ? root.lyricLines.count : 0
+        for (var i = 0; i < total; ++i) {
+            if (!selectedShareIndices[i]) continue
+            var item = root.lyricLines.get(i)
+            if (item && item.text) {
+                out.push({ text: item.text, translation: item.translation || "" })
+            }
+        }
+        return out
+    }
 
     Connections {
         target: bridge
@@ -142,6 +200,15 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             spacing: 10
 
+            ToolbarPill {
+                pillWidth: 96
+                iconName: "share"
+                label: "歌词卡片"
+                iconColor: "#fb7185"
+                active: root.shareModalOpen
+                tip: "选取歌词生成分享卡片"
+                onClicked: root.openShareModal()
+            }
             ModeSwitchPill {
                 progress: root.modeProgress
                 pureMode: root.pureMode
@@ -386,7 +453,11 @@ Item {
                         Layout.alignment: Qt.AlignHCenter
                         Layout.topMargin: Math.max(8, Math.min(20, (leftColumn.availableH - 480) * 0.15))
                         spacing: 20
-                        ControlIcon { iconName: "shuffle"; active: bridge.isShuffle; onClicked: bridge.toggle_shuffle() }
+                        ControlIcon {
+                            iconName: bridge.isShuffle ? "shuffle" : (bridge.repeatMode === "one" ? "repeat-1" : "repeat")
+                            active: bridge.isShuffle || bridge.repeatMode !== "off"
+                            onClicked: bridge.cycle_play_mode()
+                        }
                         ControlIcon { iconName: "skip-back"; iconSize: 20; fill: "#f3f4f6"; onClicked: bridge.prev() }
                         Rectangle {
                             width: 44; height: 44; radius: 22
@@ -397,7 +468,7 @@ Item {
                             MouseArea { id: playMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: bridge.toggle_play() }
                         }
                         ControlIcon { iconName: "skip-forward"; iconSize: 20; fill: "#f3f4f6"; onClicked: bridge.next() }
-                        ControlIcon { iconName: bridge.repeatMode === "one" ? "repeat-1" : "repeat"; active: bridge.repeatMode !== "off"; onClicked: bridge.toggle_repeat() }
+                        ControlIcon { iconName: "list-music"; active: bridge.isQueueDrawerOpen; onClicked: bridge.toggle_queue_drawer() }
                     }
 
                     RowLayout {
@@ -792,5 +863,656 @@ Item {
         Behavior on scale { NumberAnimation { duration: 140; easing.type: Easing.OutBack } }
         AppIcon { anchors.centerIn: parent; name: control.iconName; color: control.active ? "#fb7185" : "#e3e6ec"; fillColor: control.fill; width: control.iconSize; height: control.iconSize }
         MouseArea { id: controlMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: control.clicked() }
+    }
+
+    // ============ 歌词分享卡片浮层（通透毛玻璃视觉体系，零矩形硬裁边） ============
+    Rectangle {
+        id: shareBackdrop
+        anchors.fill: parent
+        z: 80
+        visible: root.shareModalOpen || opacity > 0.01
+        enabled: root.shareModalOpen
+        opacity: root.shareModalOpen ? 1.0 : 0.0
+        color: "#4406080f"
+        Behavior on opacity { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+
+        MouseArea {
+            anchors.fill: parent
+            onClicked: root.shareModalOpen = false
+        }
+
+        Item {
+            id: shareDialog
+            readonly property color fgTitle: "#f8fafc"
+            readonly property color fgBody: "#d8dce6"
+            readonly property color fgMuted: "#a4acb9"
+            readonly property color hairline: "#20ffffff"
+
+            anchors.centerIn: parent
+            width: Math.min(parent.width - 72, 760)
+            height: Math.min(parent.height - 64, 548)
+            scale: root.shareModalOpen ? 1.0 : 0.95
+            transform: Translate {
+                y: root.shareModalOpen ? 0 : 12
+                Behavior on y { NumberAnimation { duration: 220; easing.type: Easing.OutQuint } }
+            }
+            Behavior on scale { NumberAnimation { duration: 220; easing.type: Easing.OutQuint } }
+
+            // 真通透毛玻璃主面板（直接实时模糊后方全屏流体背景 + 解析 SDF 抗锯齿圆角，绝无隐形矩形边）
+            LiquidGlass {
+                anchors.fill: parent
+                backdropSource: root.backdropSource
+                targetX: shareDialog.x
+                targetY: shareDialog.y
+                radius: 22
+                dark: true
+                surface: true
+                customTintAlpha: 0.34
+                shadowEnabled: false
+            }
+
+            // 极薄白色玻璃通透柔光叠加（让毛玻璃更显晶莹通透）
+            Rectangle {
+                anchors.fill: parent
+                radius: 22
+                color: "#16ffffff"
+                border.color: "#2cffffff"
+                border.width: 1
+            }
+
+            MouseArea { anchors.fill: parent }
+
+            // 顶部标题栏（56px）
+            Item {
+                id: shareHeader
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                height: 56
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 22
+                    anchors.rightMargin: 18
+                    spacing: 10
+
+                    AppIcon { name: "share"; color: "#fa2d48"; width: 16; height: 16 }
+                    Text {
+                        text: "分享歌词卡片"
+                        color: shareDialog.fgTitle
+                        font.pixelSize: 15
+                        font.weight: Font.Bold
+                    }
+
+                    Rectangle {
+                        Layout.preferredHeight: 22
+                        Layout.preferredWidth: countBadgeText.implicitWidth + 16
+                        radius: 11
+                        color: root.selectedShareCount > 0 ? "#28fa2d48" : "#1affffff"
+                        Text {
+                            id: countBadgeText
+                            anchors.centerIn: parent
+                            text: "已选 " + root.selectedShareCount + " / 8 句"
+                            color: root.selectedShareCount > 0 ? "#ff6b81" : shareDialog.fgMuted
+                            font.pixelSize: 11
+                            font.weight: Font.Medium
+                        }
+                    }
+
+                    Item { Layout.fillWidth: true }
+
+                    Text {
+                        text: "重选当前"
+                        color: resetSelHit.containsMouse ? "#ffffff" : shareDialog.fgMuted
+                        font.pixelSize: 11
+                        font.weight: Font.Medium
+                        Behavior on color { ColorAnimation { duration: 120 } }
+                        MouseArea {
+                            id: resetSelHit
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.openShareModal()
+                        }
+                    }
+
+                    Text {
+                        visible: root.selectedShareCount > 0
+                        text: "·"
+                        color: shareDialog.fgMuted
+                        opacity: 0.45
+                        font.pixelSize: 11
+                    }
+
+                    Text {
+                        visible: root.selectedShareCount > 0
+                        text: "清空"
+                        color: clearSelHit.containsMouse ? "#ff6b81" : shareDialog.fgMuted
+                        font.pixelSize: 11
+                        font.weight: Font.Medium
+                        Behavior on color { ColorAnimation { duration: 120 } }
+                        MouseArea {
+                            id: clearSelHit
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.clearShareSelection()
+                        }
+                    }
+
+                    Item { Layout.preferredWidth: 6 }
+
+                    Rectangle {
+                        width: 28; height: 28; radius: 14
+                        color: closeShareHit.containsMouse ? "#30ffffff" : "#18ffffff"
+                        scale: closeShareHit.pressed ? 0.90 : 1.0
+                        Behavior on color { ColorAnimation { duration: 120 } }
+                        Behavior on scale { NumberAnimation { duration: 100 } }
+                        AppIcon { anchors.centerIn: parent; name: "x"; color: "#f2f4f8"; width: 13; height: 13 }
+                        MouseArea { id: closeShareHit; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.shareModalOpen = false }
+                    }
+                }
+
+                Rectangle {
+                    anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                    height: 1; color: shareDialog.hairline
+                }
+            }
+
+            // 主体双栏区（严格显式宽度，杜绝左列折叠、右卡拉伸）
+            Item {
+                id: shareBody
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: shareHeader.bottom
+                anchors.bottom: parent.bottom
+
+                readonly property real rightPaneWidth: 328
+
+                // === 左栏：通透无框歌词勾选列表 ===
+                Item {
+                    id: leftPickerPane
+                    anchors.left: parent.left
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    width: Math.max(240, shareBody.width - shareBody.rightPaneWidth - 1)
+
+                    Text {
+                        id: pickerHint
+                        anchors.left: parent.left
+                        anchors.leftMargin: 22
+                        anchors.top: parent.top
+                        anchors.topMargin: 12
+                        text: "点击歌词行勾选或取消（最多 8 句）"
+                        color: shareDialog.fgMuted
+                        font.pixelSize: 11
+                    }
+
+                    ListView {
+                        id: shareLyricList
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: pickerHint.bottom
+                        anchors.bottom: parent.bottom
+                        anchors.leftMargin: 14
+                        anchors.rightMargin: 10
+                        anchors.topMargin: 8
+                        anchors.bottomMargin: 14
+                        spacing: 3
+                        clip: true
+                        model: root.lyricLines
+                        boundsBehavior: Flickable.StopAtBounds
+                        ScrollBar.vertical: AppScrollBar {}
+                        SmoothWheel { flickable: shareLyricList }
+
+                        delegate: Rectangle {
+                            id: lyricPickRow
+                            required property int index
+                            required property var item
+                            readonly property bool checked: !!root.selectedShareIndices[index]
+                            width: shareLyricList.width - 6
+                            height: shareLineCol.implicitHeight + 16
+                            radius: 10
+                            color: checked
+                                   ? "#28fa2d48"
+                                   : (slMouse.containsMouse ? "#16ffffff" : "transparent")
+                            Behavior on color { ColorAnimation { duration: 120 } }
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 10
+                                anchors.rightMargin: 10
+                                spacing: 10
+
+                                Rectangle {
+                                    Layout.preferredWidth: 16
+                                    Layout.preferredHeight: 16
+                                    radius: 8
+                                    color: lyricPickRow.checked ? "#fa2d48" : "transparent"
+                                    border.color: lyricPickRow.checked ? "#fa2d48" : "#58ffffff"
+                                    border.width: 1.5
+                                    scale: lyricPickRow.checked ? 1.0 : 0.94
+                                    Behavior on color { ColorAnimation { duration: 130 } }
+                                    Behavior on scale { NumberAnimation { duration: 160; easing.type: Easing.OutBack } }
+                                    AppIcon {
+                                        anchors.centerIn: parent
+                                        visible: lyricPickRow.checked
+                                        name: "check"
+                                        color: "#ffffff"
+                                        width: 10
+                                        height: 10
+                                        strokeWidth: 2.6
+                                    }
+                                }
+
+                                ColumnLayout {
+                                    id: shareLineCol
+                                    Layout.fillWidth: true
+                                    spacing: 2
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: item.text || ""
+                                        color: lyricPickRow.checked ? "#ffffff" : shareDialog.fgBody
+                                        font.pixelSize: 12
+                                        font.weight: lyricPickRow.checked ? Font.DemiBold : Font.Normal
+                                        wrapMode: Text.WordWrap
+                                    }
+                                    Text {
+                                        visible: !!(item.translation && item.translation.length > 0)
+                                        Layout.fillWidth: true
+                                        text: item.translation || ""
+                                        color: shareDialog.fgMuted
+                                        font.pixelSize: 10
+                                        wrapMode: Text.WordWrap
+                                    }
+                                }
+                            }
+
+                            MouseArea {
+                                id: slMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.toggleShareLine(lyricPickRow.index)
+                            }
+                        }
+                    }
+                }
+
+                // 中央 1px 极细竖分割线
+                Rectangle {
+                    anchors.left: leftPickerPane.right
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    width: 1
+                    color: shareDialog.hairline
+                }
+
+                // === 右栏：横向滑线风格切换 + 纯解析 SDF 圆角毛玻璃画报预览 + 操作钮 ===
+                Item {
+                    id: rightPreviewPane
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    width: shareBody.rightPaneWidth
+
+                    // 1. 横向极简下划线标签栏（默认「通透毛玻璃」）
+                    Item {
+                        id: styleTabsBar
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.leftMargin: 22
+                        anchors.rightMargin: 22
+                        anchors.topMargin: 10
+                        height: 36
+
+                        readonly property var styleList: [
+                            { key: "frosted", label: "通透毛玻璃" },
+                            { key: "poster",  label: "封面画报" },
+                            { key: "minimal", label: "极简暗调" }
+                        ]
+                        readonly property int activeStyleIdx: root.shareCardStyle === "poster" ? 1 : (root.shareCardStyle === "minimal" ? 2 : 0)
+
+                        Row {
+                            id: styleTabRow
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 24
+
+                            Repeater {
+                                id: styleTabRep
+                                model: styleTabsBar.styleList
+                                delegate: Item {
+                                    id: stTab
+                                    required property int index
+                                    required property var modelData
+                                    readonly property bool selected: root.shareCardStyle === modelData.key
+                                    width: stLabel.implicitWidth
+                                    height: 34
+
+                                    Text {
+                                        id: stLabel
+                                        anchors.centerIn: parent
+                                        text: stTab.modelData.label
+                                        color: stTab.selected ? "#ffffff" : (stTabHit.containsMouse ? shareDialog.fgBody : shareDialog.fgMuted)
+                                        font.pixelSize: 12
+                                        font.weight: stTab.selected ? Font.DemiBold : Font.Medium
+                                        Behavior on color { ColorAnimation { duration: 140 } }
+                                    }
+
+                                    MouseArea {
+                                        id: stTabHit
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: root.shareCardStyle = stTab.modelData.key
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                            height: 1; color: shareDialog.hairline
+                        }
+
+                        Rectangle {
+                            readonly property Item activeItem: styleTabRep.itemAt(styleTabsBar.activeStyleIdx)
+                            x: activeItem ? (styleTabRow.x + activeItem.x) : 0
+                            width: activeItem ? activeItem.width : 60
+                            height: 2
+                            radius: 1
+                            anchors.bottom: parent.bottom
+                            color: "#fa2d48"
+                            Behavior on x { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+                            Behavior on width { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+                        }
+                    }
+
+                    // 2. 真实竖版画报预览舞台（使用解析 SDF 圆角着色器裁剪底图，彻底消除四角矩形阴影/硬框）
+                    Item {
+                        id: previewStage
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: styleTabsBar.bottom
+                        anchors.bottom: shareActionRow.top
+                        anchors.margins: 12
+
+                        // 离屏模糊封面源（不直接渲染到舞台，避免 Rectangle.clip 导致矩形四角露出）
+                        Image {
+                            id: cardBlurRaw
+                            width: 128
+                            height: 128
+                            visible: false
+                            source: root.song.cover || ""
+                            fillMode: Image.PreserveAspectCrop
+                            sourceSize.width: 128
+                            sourceSize.height: 128
+                            smooth: true
+                        }
+                        MultiEffect {
+                            id: cardBlurEffect
+                            width: 128
+                            height: 128
+                            visible: false
+                            source: cardBlurRaw
+                            autoPaddingEnabled: false
+                            blurEnabled: true
+                            blurMax: 44
+                            blur: 1.0
+                            saturation: 0.42
+                            brightness: 0.06
+                        }
+                        ShaderEffectSource {
+                            id: cardBlurredCoverTex
+                            width: 128
+                            height: 128
+                            visible: false
+                            sourceItem: cardBlurEffect
+                            hideSource: true
+                            live: shareBackdrop.visible && cardBlurRaw.status === Image.Ready
+                            smooth: true
+                        }
+
+                        Item {
+                            id: previewCard
+                            anchors.centerIn: parent
+                            width: Math.min(254, previewStage.width - 12)
+                            height: Math.min(346, previewStage.height - 8)
+                            readonly property bool isPoster: root.shareCardStyle === "poster"
+                            readonly property bool isMinimal: root.shareCardStyle === "minimal"
+                            readonly property bool isFrosted: !isPoster && !isMinimal
+                            readonly property color c0: (bridge.fluidColors && bridge.fluidColors.length > 0) ? bridge.fluidColors[0] : "#4a6fa5"
+
+                            // 基底层：纯圆角无 clip 残留
+                            Rectangle {
+                                anchors.fill: parent
+                                radius: 16
+                                color: previewCard.isPoster ? "#fbfaf7"
+                                     : (previewCard.isMinimal ? "#e016161c" : Qt.darker(previewCard.c0, 2.2))
+                                Behavior on color { ColorAnimation { duration: 220 } }
+                            }
+
+                            // 封面模糊层：通过解析 SDF RoundedImage.frag 精确按 16px 圆角抗锯齿裁剪，绝无矩形边角
+                            ShaderEffect {
+                                anchors.fill: parent
+                                visible: !previewCard.isPoster && cardBlurRaw.status === Image.Ready
+                                opacity: previewCard.isFrosted ? 0.72 : 0.24
+                                blending: true
+                                property variant source: cardBlurredCoverTex
+                                property vector2d itemSize: Qt.vector2d(width, height)
+                                property real cornerRadius: 16.0
+                                fragmentShader: Qt.resolvedUrl("RoundedImage.frag.qsb")
+                            }
+
+                            // 通透毛玻璃柔光蒙层 + 晶莹蚀刻玻璃高光边（无 Rectangle clip，圆角 100% 干净）
+                            Rectangle {
+                                anchors.fill: parent
+                                radius: 16
+                                color: previewCard.isFrosted ? "#22ffffff" : "transparent"
+                                border.color: previewCard.isPoster ? "#18000000"
+                                            : (previewCard.isFrosted ? "#48ffffff" : "#22ffffff")
+                                border.width: 1
+                            }
+
+                            // 极简暗调 / 毛玻璃底部轻柔和暗影衬底（保文字清晰，同样纯圆角无裁剪溢出）
+                            Rectangle {
+                                anchors.fill: parent
+                                visible: previewCard.isFrosted
+                                radius: 16
+                                gradient: Gradient {
+                                    GradientStop { position: 0.0; color: "#14ffffff" }
+                                    GradientStop { position: 0.55; color: "#1810141c" }
+                                    GradientStop { position: 1.0; color: "#520c0e14" }
+                                }
+                            }
+
+                            ColumnLayout {
+                                anchors.fill: parent
+                                anchors.margins: previewCard.isPoster ? 16 : 20
+                                spacing: previewCard.isPoster ? 12 : 10
+
+                                // 封面画报模式：正方形置顶画框
+                                RoundedImage {
+                                    visible: previewCard.isPoster
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 148
+                                    radius: 9
+                                    source: root.song.cover || ""
+                                    preferredSourceSize: 320
+                                }
+
+                                // 歌词正文区
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+                                    Layout.topMargin: previewCard.isPoster ? 2 : 10
+                                    spacing: 7
+
+                                    Repeater {
+                                        model: root.selectedShareCount >= 0 ? root.collectSelectedShareLines().slice(0, previewCard.isPoster ? 4 : 6) : []
+                                        delegate: ColumnLayout {
+                                            required property var modelData
+                                            Layout.fillWidth: true
+                                            spacing: 2
+                                            Text {
+                                                Layout.fillWidth: true
+                                                text: modelData.text || ""
+                                                color: previewCard.isPoster ? "#14181f" : "#ffffff"
+                                                font.pixelSize: previewCard.isPoster ? 12 : 13
+                                                font.bold: true
+                                                lineHeight: 1.34
+                                                wrapMode: Text.WordWrap
+                                            }
+                                            Text {
+                                                visible: !!(modelData.translation && modelData.translation.length > 0)
+                                                Layout.fillWidth: true
+                                                text: modelData.translation || ""
+                                                color: previewCard.isPoster ? "#647082" : "#ccffffff"
+                                                font.pixelSize: 10
+                                                wrapMode: Text.WordWrap
+                                            }
+                                        }
+                                    }
+
+                                    Text {
+                                        visible: root.selectedShareCount === 0
+                                        text: "请在左侧勾选要分享的歌词"
+                                        color: previewCard.isPoster ? "#94a3b8" : "#80ffffff"
+                                        font.pixelSize: 11
+                                    }
+                                    Item { Layout.fillHeight: true }
+                                }
+
+                                // 封面画报底栏
+                                RowLayout {
+                                    visible: previewCard.isPoster
+                                    Layout.fillWidth: true
+                                    spacing: 6
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: (root.song.name || "未知歌曲") + (root.song.artist ? (" — " + root.song.artist) : "")
+                                        color: "#647082"
+                                        font.pixelSize: 10
+                                        font.weight: Font.Medium
+                                        elide: Text.ElideRight
+                                    }
+                                    Text { text: "Beta Music"; color: "#a1a8b4"; font.pixelSize: 9 }
+                                }
+
+                                // 毛玻璃 / 极简暗调底栏：小封面 + 曲目信息
+                                RowLayout {
+                                    visible: !previewCard.isPoster
+                                    Layout.fillWidth: true
+                                    spacing: 9
+                                    Rectangle {
+                                        visible: previewCard.isMinimal
+                                        Layout.preferredWidth: 3
+                                        Layout.preferredHeight: 24
+                                        radius: 1.5
+                                        color: "#fa2d48"
+                                    }
+                                    RoundedImage {
+                                        Layout.preferredWidth: 30
+                                        Layout.preferredHeight: 30
+                                        radius: 6
+                                        source: root.song.cover || ""
+                                        preferredSourceSize: 120
+                                    }
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 1
+                                        Text { Layout.fillWidth: true; text: root.song.name || "未知歌曲"; color: "#ffffff"; font.pixelSize: 11; font.bold: true; elide: Text.ElideRight }
+                                        Text { Layout.fillWidth: true; text: root.song.artist || ""; color: "#ccffffff"; font.pixelSize: 9; elide: Text.ElideRight }
+                                    }
+                                    Text { text: "Beta Music"; color: "#78ffffff"; font.pixelSize: 9 }
+                                }
+                            }
+                        }
+                    }
+
+                    // 3. 底部精致双操作按钮（通透毛玻璃次钮 + 品牌红主钮）
+                    RowLayout {
+                        id: shareActionRow
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        anchors.leftMargin: 22
+                        anchors.rightMargin: 22
+                        anchors.bottomMargin: 18
+                        spacing: 10
+
+                        Item {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 36
+                            opacity: root.selectedShareCount > 0 ? 1.0 : 0.42
+                            scale: savePngHit.pressed ? 0.96 : 1.0
+                            Behavior on scale { NumberAnimation { duration: 100; easing.type: Easing.OutCubic } }
+
+                            GlassSurface {
+                                anchors.fill: parent
+                                radius: 18
+                                dark: true
+                                variant: "button"
+                                hovered: savePngHit.containsMouse
+                                pressed: savePngHit.pressed
+                            }
+                            Row {
+                                anchors.centerIn: parent
+                                spacing: 6
+                                AppIcon { anchors.verticalCenter: parent.verticalCenter; name: "download"; color: "#ffffff"; width: 13; height: 13 }
+                                Text { anchors.verticalCenter: parent.verticalCenter; text: "保存 PNG"; color: "#ffffff"; font.pixelSize: 12; font.weight: Font.Medium }
+                            }
+                            MouseArea {
+                                id: savePngHit
+                                anchors.fill: parent
+                                enabled: root.selectedShareCount > 0
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    if (bridge.export_lyric_card(root.collectSelectedShareLines(), root.shareCardStyle, true))
+                                        root.shareModalOpen = false
+                                }
+                            }
+                        }
+
+                        Item {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 36
+                            opacity: root.selectedShareCount > 0 ? 1.0 : 0.42
+                            scale: copyClipHit.pressed ? 0.96 : 1.0
+                            Behavior on scale { NumberAnimation { duration: 100; easing.type: Easing.OutCubic } }
+
+                            GlassSurface {
+                                anchors.fill: parent
+                                radius: 18
+                                dark: true
+                                variant: "accent"
+                                hovered: copyClipHit.containsMouse
+                                pressed: copyClipHit.pressed
+                            }
+                            Row {
+                                anchors.centerIn: parent
+                                spacing: 6
+                                AppIcon { anchors.verticalCenter: parent.verticalCenter; name: "copy"; color: "#ffffff"; width: 13; height: 13 }
+                                Text { anchors.verticalCenter: parent.verticalCenter; text: "复制卡片"; color: "#ffffff"; font.pixelSize: 12; font.weight: Font.DemiBold }
+                            }
+                            MouseArea {
+                                id: copyClipHit
+                                anchors.fill: parent
+                                enabled: root.selectedShareCount > 0
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    if (bridge.export_lyric_card(root.collectSelectedShareLines(), root.shareCardStyle, false))
+                                        root.shareModalOpen = false
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
